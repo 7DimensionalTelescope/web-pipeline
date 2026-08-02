@@ -511,3 +511,96 @@ def test_active_order_breaks_ties_by_index_ascending(client, sched_db):
     body = _get(client, "?status=Ready&limit=all&order=active")
     indices = [r["index"] for r in body["data"]]
     assert indices == sorted(indices)
+
+
+# ---------------------------------------------------------------------------
+# Multi-value filters, search, and whole-table counts
+# ---------------------------------------------------------------------------
+
+
+def _statuses_in(body):
+    return {str(r["status"]).lower() for r in body["data"]}
+
+
+def test_every_status_is_reachable_through_its_own_filter(client, sched_db):
+    """Regression: with filtering done client-side over a fixed window, any
+    status outside that window returned zero rows even though the filter showed
+    a non-zero count next to it. On the live table that hid Failed (42,319),
+    Stashed (6,937), Completed (4,327) and Rejected (685) completely.
+    """
+    all_statuses = _get(client, "?limit=0")["counts"]
+    assert len(all_statuses) > 1, "fixture needs several statuses to be meaningful"
+
+    for status, expected in all_statuses.items():
+        body = _get(client, f"?status={status}&limit=100")
+        assert body["total"] == expected, status
+        assert body["data"], f"{status} must return rows, not an empty page"
+        assert _statuses_in(body) == {status.lower()}
+
+
+def test_status_accepts_multiple_values(client, sched_db):
+    counts = _get(client, "?limit=0")["counts"]
+    picked = sorted(counts)[:2]
+    if len(picked) < 2:
+        pytest.skip("fixture has only one status")
+
+    body = _get(client, f"?status={','.join(picked)}&limit=all")
+    assert body["total"] == sum(counts[p] for p in picked)
+    assert _statuses_in(body) == {p.lower() for p in picked}
+
+    repeated = _get(client, "?" + "&".join(f"status={p}" for p in picked) + "&limit=all")
+    assert repeated["total"] == body["total"]
+
+
+def test_status_filter_is_case_insensitive(client, sched_db):
+    status = sorted(_get(client, "?limit=0")["counts"])[0]
+    lower = _get(client, f"?status={status.lower()}&limit=0")["total"]
+    upper = _get(client, f"?status={status.upper()}&limit=0")["total"]
+    assert lower == upper > 0
+
+
+def test_search_matches_the_config_path(client, sched_db):
+    sample = _get(client, "?limit=1&order=asc")["data"][0]["config"]
+    fragment = sample.split("/")[-1][:6]
+    body = _get(client, f"?search={fragment}&limit=all")
+    assert body["total"] >= 1
+    assert all(fragment in r["config"] for r in body["data"])
+
+
+def test_search_wildcards_are_escaped_not_interpreted(client, sched_db):
+    """A bare % would otherwise match every row."""
+    total = _get(client, "?limit=0")["total"]
+    body = _get(client, "?search=%&limit=0")
+    assert body["total"] < total or total == 0
+
+
+def test_counts_all_ignores_the_filters(client, sched_db):
+    """The filter checkboxes must keep showing what each option would yield;
+    using the filtered counts there collapses every other option to zero."""
+    unfiltered = _get(client, "?limit=0")
+    status = sorted(unfiltered["counts"])[0]
+    filtered = _get(client, f"?status={status}&limit=0")
+
+    assert filtered["counts"] == {status: unfiltered["counts"][status]}
+    assert filtered["counts_all"] == unfiltered["counts"]
+    assert filtered["total_all"] == unfiltered["total"]
+    assert filtered["total"] == unfiltered["counts"][status]
+
+
+def test_paging_covers_a_filtered_set_exactly_once(client, sched_db):
+    """Walking the pager must visit every matching row, once."""
+    status = max(_get(client, "?limit=0")["counts"].items(), key=lambda kv: kv[1])[0]
+    total = _get(client, f"?status={status}&limit=0")["total"]
+
+    seen = []
+    for offset in range(0, total, 3):
+        seen.extend(r["index"] for r in _get(client, f"?status={status}&limit=3&offset={offset}")["data"])
+
+    assert len(seen) == total
+    assert len(set(seen)) == total, "pages must not overlap"
+
+
+def test_too_many_filter_values_is_a_400(client, sched_db):
+    resp = client.get("/api/scheduler", query_string={"status": ",".join(str(i) for i in range(60))})
+    assert resp.status_code == 400
+    assert "status" in resp.get_json()["error"]

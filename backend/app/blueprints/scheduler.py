@@ -15,6 +15,8 @@ download no rows at all.
 """
 
 import sqlite3
+import threading
+import time
 from datetime import datetime
 
 from flask import Blueprint, jsonify, request
@@ -144,21 +146,60 @@ def _parse_is_ready(raw):
         raise _BadRequest(f"'is_ready' must be 0 or 1, got {raw!r}")
 
 
+MAX_FILTER_VALUES = 50
+
+
+def _parse_list(raw, name):
+    """A repeatable / comma-separated filter value.
+
+    The UI filters are checkbox groups, so a single exact match could not
+    express them: selecting Failed *and* Stashed was impossible, and any status
+    the client did not ask for was simply unreachable. Accepts both
+    ``?status=a&status=b`` and ``?status=a,b``.
+    """
+    values = []
+    for chunk in request.args.getlist(name) if raw is None else [raw]:
+        values.extend(v.strip() for v in str(chunk).split(',') if v.strip())
+    if len(values) > MAX_FILTER_VALUES:
+        raise _BadRequest(
+            f"too many '{name}' values ({len(values)}); maximum {MAX_FILTER_VALUES}"
+        )
+    return values
+
+
 def _build_filters():
     """Return (where_sql, params) shared by the page query and the counts."""
     where = ''
     params = []
 
-    status_filter = request.args.get('status')
-    type_filter = request.args.get('config_type')
-    is_ready_filter = _parse_is_ready(request.args.get('is_ready'))
+    # Matched case-insensitively: the UI normalises status keys to lower case
+    # while the table stores them capitalised ("Processing").
+    statuses = _parse_list(None, 'status')
+    if statuses:
+        where += ' AND LOWER(status) IN (%s)' % ','.join('?' * len(statuses))
+        params.extend(s.lower() for s in statuses)
 
-    if status_filter:
-        where += ' AND status = ?'
-        params.append(status_filter)
-    if type_filter:
-        where += ' AND config_type = ?'
-        params.append(type_filter)
+    config_types = _parse_list(None, 'config_type')
+    if config_types:
+        where += ' AND LOWER(config_type) IN (%s)' % ','.join('?' * len(config_types))
+        params.extend(s.lower() for s in config_types)
+
+    # The "Run" checkbox group. This was not filterable server-side at all, so
+    # the client could only narrow it within whatever page it happened to hold.
+    input_types = _parse_list(None, 'input_type')
+    if input_types:
+        where += ' AND LOWER(input_type) IN (%s)' % ','.join('?' * len(input_types))
+        params.extend(s.lower() for s in input_types)
+
+    # Config-name search. Client-side it could only ever match the current
+    # page, which made it look broken on a table this size.
+    search = (request.args.get('search') or '').strip()
+    if search:
+        where += " AND config LIKE ? ESCAPE '\\'"
+        escaped = search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        params.append(f'%{escaped}%')
+
+    is_ready_filter = _parse_is_ready(request.args.get('is_ready'))
     if is_ready_filter is not None:
         where += ' AND is_ready = ?'
         params.append(is_ready_filter)
@@ -213,6 +254,50 @@ def _aggregate_counts(cur, where, params):
     return total, by_status, by_input_type, by_config_type
 
 
+_all_counts_cache = {"at": 0.0, "value": None}
+_all_counts_lock = threading.Lock()
+ALL_COUNTS_TTL = 10.0
+
+
+def _unfiltered_counts(cur):
+    """Whole-table status counts, ignoring the row filters.
+
+    The filter checkboxes need to show how many Failed rows exist *before* you
+    tick Failed; using the filtered counts there would collapse every other
+    option to zero the moment you selected one. Cached briefly because it is a
+    full scan and the totals move slowly.
+    """
+    now = time.monotonic()
+    with _all_counts_lock:
+        cached = _all_counts_cache["value"]
+        if cached is not None and now - _all_counts_cache["at"] < ALL_COUNTS_TTL:
+            return cached
+
+    cur.execute(
+        'SELECT status, input_type, config_type, COUNT(*) AS n '
+        'FROM scheduler GROUP BY status, input_type, config_type'
+    )
+    by_status, by_input_type, by_config_type = {}, {}, {}
+    total = 0
+    for row in cur.fetchall():
+        n = row['n']
+        total += n
+        by_status[row['status']] = by_status.get(row['status'], 0) + n
+        by_input_type[row['input_type']] = by_input_type.get(row['input_type'], 0) + n
+        by_config_type[row['config_type']] = by_config_type.get(row['config_type'], 0) + n
+
+    value = {
+        'total': total,
+        'status': by_status,
+        'input_type': by_input_type,
+        'config_type': by_config_type,
+    }
+    with _all_counts_lock:
+        _all_counts_cache["at"] = now
+        _all_counts_cache["value"] = value
+    return value
+
+
 @bp.route('/api/scheduler', methods=['GET'])
 def get_scheduler_data():
     """Get a page of the scheduler queue from /var/db/scheduler.db.
@@ -265,6 +350,7 @@ def get_scheduler_data():
         total, by_status, by_input_type, by_config_type = _aggregate_counts(
             cur, where, params
         )
+        all_counts = _unfiltered_counts(cur)
 
         # LIMIT/OFFSET go into SQL: fetching everything and slicing in Python
         # would keep both the database and the memory cost of the old
@@ -336,6 +422,12 @@ def get_scheduler_data():
             'counts': by_status,
             'counts_by_input_type': by_input_type,
             'counts_by_config_type': by_config_type,
+            # Whole-table totals, ignoring the filters above, so the filter UI
+            # can show what selecting an option would yield.
+            'total_all': all_counts['total'],
+            'counts_all': all_counts['status'],
+            'counts_all_by_input_type': all_counts['input_type'],
+            'counts_all_by_config_type': all_counts['config_type'],
         })
 
     except sqlite3.Error as e:

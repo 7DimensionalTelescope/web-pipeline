@@ -29,12 +29,6 @@ import PasswordForm from './PasswordForm';
 
 const ROWS_PER_PAGE = 100;
 
-// How many scheduler rows to pull per poll. The table shows ROWS_PER_PAGE at a
-// time; this is the window the client filters and sorts within. 1000 rows is
-// ~330 KB against the 49 MB the endpoint used to return, and the API caps any
-// numeric limit at 5000.
-const QUEUE_FETCH_LIMIT = 1000;
-
 const normalizeStatusKey = (s) => (s == null || s === "" ? "unknown" : String(s)).toLowerCase();
 
 /* --- stable row identity ------------------------------------------------- */
@@ -258,7 +252,7 @@ const Queue = () => {
   const [popupContent, setPopupContent] = useState(null);
   const [isPasswordFormOpen, setIsPasswordFormOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
-  const [visibleRows, setVisibleRows] = useState(ROWS_PER_PAGE);
+  const [page, setPage] = useState(0);
   // Whole-table aggregates from the API envelope; null against a pre-pagination backend.
   const [serverStats, setServerStats] = useState(null);
   // Mirrors "we hold a server session". The cookie is HttpOnly so we cannot
@@ -353,19 +347,39 @@ const Queue = () => {
     });
   }, [statusOptionsInData]);
 
-  // Fetch scheduler data.
+  // Which filter values to send to the server. An all-ticked group means "no
+  // constraint" and is omitted, which keeps the common case a cheap query.
+  const selectedOf = (group) => {
+    const keys = Object.keys(group || {});
+    const on = keys.filter((k) => group[k]);
+    return on.length === 0 || on.length === keys.length ? null : on;
+  };
+
+  const queryParams = useMemo(() => {
+    const p = { limit: ROWS_PER_PAGE, offset: page * ROWS_PER_PAGE, order: 'active' };
+    const st = selectedOf(filters.status);
+    if (st) p.status = st.join(',');
+    const run = selectedOf(filters.run);
+    if (run) p.input_type = run.join(',');
+    const grp = selectedOf(filters.group);
+    if (grp) p.config_type = grp.join(',');
+    const q = deferredConfigFilter.trim();
+    if (q) p.search = q;
+    return p;
+  }, [filters, page, deferredConfigFilter]);
+
+  // Fetch one page of the queue.
   //
   // The unpaginated endpoint returned all 162k rows - 49 MB of JSON, every
-  // poll - to render a hundred. We now ask for a bounded window of the most
-  // recent entries (order=desc: anything still running is at the high end of
-  // `index`), and take the whole-table totals from the `counts` aggregate the
-  // API computes with a GROUP BY. Summary and filter counts therefore still
-  // describe the entire queue, not just the rows on screen.
+  // poll - to render a hundred. Filtering and paging now happen in SQL, so
+  // every status is reachable: a client-side filter could only ever narrow
+  // whatever window had been downloaded, which left Failed, Stashed, Completed
+  // and Rejected showing zero rows against a non-zero count.
   const fetchQueueData = useCallback(async (showSpinner = false) => {
     if (showSpinner) setShowLoading(true);
     try {
       const response = await axios.get(baseurl + '/scheduler', {
-        params: { limit: QUEUE_FETCH_LIMIT, order: 'active' },
+        params: queryParams,
       });
       const payload = response.data;
       // Tolerate the pre-pagination shape (a bare array) so a stale backend
@@ -380,10 +394,16 @@ const Queue = () => {
         Array.isArray(payload)
           ? null
           : {
-              total: payload.total ?? data.length,
-              counts: payload.counts || null,
-              byInputType: payload.counts_by_input_type || null,
-              byConfigType: payload.counts_by_config_type || null,
+              // Rows matching the current filters - drives the pager.
+              matching: payload.total ?? data.length,
+              // Whole-table counts, so a filter group still shows what each
+              // option would yield rather than collapsing to zero.
+              total: payload.total_all ?? payload.total ?? data.length,
+              counts: payload.counts_all || payload.counts || null,
+              byInputType:
+                payload.counts_all_by_input_type || payload.counts_by_input_type || null,
+              byConfigType:
+                payload.counts_all_by_config_type || payload.counts_by_config_type || null,
             }
       );
       setError(null);
@@ -393,7 +413,7 @@ const Queue = () => {
     } finally {
       if (showSpinner) setShowLoading(false);
     }
-  }, []);
+  }, [queryParams]);
 
   // Background poll, suspended while the tab is hidden (see usePolling).
   const pollQueue = useCallback(() => fetchQueueData(false), [fetchQueueData]);
@@ -772,55 +792,13 @@ const Queue = () => {
   );
 
 
-  // Filter data based on selected filters
-  const filteredQueueData = useMemo(() => {
-    const q = deferredConfigFilter.trim().toLowerCase();
-    const runFilters = filters.run;
-    const groupFilters = filters.group;
-    const statusFilters = filters.status;
-    const hasAnyRunFilter = Object.values(runFilters).some((v) => v);
-
-    return queueData.filter((item) => {
-      // Filter by run (input_type); normalize underscores to match filter keys
-      const run = (item.input_type || "").toLowerCase().replace(/_/g, "-");
-      if (run === "daily" && !runFilters.daily) return false;
-      if (run === "too" && !runFilters.too) return false;
-      if (run === "reprocess" && !runFilters.reprocess) return false;
-      if (run === "user-input" && !runFilters["user-input"]) return false;
-      if (!["daily", "too", "reprocess", "user-input"].includes(run)) {
-        if (!hasAnyRunFilter) return false;
-      }
-
-      // Filter by group (config_type)
-      const group = (item.config_type || "").toLowerCase();
-      if (!groupFilters[group]) return false;
-
-      // Filter by status (keys synced from data; unchecked hides rows)
-      const status = normalizeStatusKey(item.status);
-      if (statusFilters[status] === false) return false;
-
-      // Filter by config path or basename (substring, case-insensitive)
-      if (q) {
-        const cfg = (item.config || item.config_file || "").toLowerCase();
-        const base = (cfg.split("/").pop() || "").toLowerCase();
-        if (!cfg.includes(q) && !base.includes(q)) return false;
-      }
-
-      return true;
-    });
-  }, [queueData, filters, deferredConfigFilter]);
-
-  // Sort the whole filtered set here, then hand react-table only the page that
-  // is actually on screen. Building a row model for 162k rows to display 100
-  // of them was the single most expensive thing this component did.
-  const sortedQueueData = useMemo(
-    () => sortQueueRows(filteredQueueData, sorting),
-    [filteredQueueData, sorting]
-  );
-
+  // Filtering and ordering are done by SQL now, so `queueData` IS the page:
+  // it already matches the selected statuses/run/group/search and arrives in
+  // active-first order. Sorting the page locally still works for the column
+  // headers, and only ever touches ROWS_PER_PAGE rows.
   const pageRows = useMemo(
-    () => (sortedQueueData.length <= visibleRows ? sortedQueueData : sortedQueueData.slice(0, visibleRows)),
-    [sortedQueueData, visibleRows]
+    () => sortQueueRows(queueData, sorting),
+    [queueData, sorting]
   );
   const pageKeys = useMemo(() => buildRowKeys(pageRows), [pageRows]);
 
@@ -844,13 +822,17 @@ const Queue = () => {
     }));
   }, []);
 
+  // Changing a filter or the search must return to page 1: staying on page 40
+  // of a result set that now has 3 pages would just show an empty table.
   useEffect(() => {
-    setVisibleRows(ROWS_PER_PAGE);
-  }, [filters, sorting, deferredConfigFilter]);
+    setPage(0);
+  }, [filters, deferredConfigFilter]);
 
-  const totalRows = sortedQueueData.length;
   const tableRows = table.getRowModel().rows;
-  const hasMoreRows = totalRows > visibleRows;
+  const matchingRows = serverStats?.matching ?? pageRows.length;
+  const pageCount = Math.max(1, Math.ceil(matchingRows / ROWS_PER_PAGE));
+  const firstRowOnPage = matchingRows === 0 ? 0 : page * ROWS_PER_PAGE + 1;
+  const lastRowOnPage = Math.min((page + 1) * ROWS_PER_PAGE, matchingRows);
 
   return (
     <div className="pipeline-container">
@@ -1016,11 +998,7 @@ const Queue = () => {
           </div>
 
           {/* Table */}
-          {queueData.length === 0 ? (
-            <div className="loading-box">
-              <p>No queue data available.</p>
-            </div>
-          ) : totalRows === 0 ? (
+          {matchingRows === 0 ? (
             <div className="loading-box">
               <p>No items match the selected filters.</p>
             </div>
@@ -1057,17 +1035,55 @@ const Queue = () => {
                   ))}
                   </tbody>
               </table>
-              {hasMoreRows && (
-                <div style={{ display: 'flex', justifyContent: 'center', padding: '12px 0 4px' }}>
-                  <button
-                    type="button"
-                    className="tab-button"
-                    onClick={() => setVisibleRows((prev) => prev + ROWS_PER_PAGE)}
-                  >
-                    Load more ({Math.min(visibleRows + ROWS_PER_PAGE, totalRows)} / {totalRows})
-                  </button>
-                </div>
-              )}
+              {/* Server-side pager. "Load more" only ever grew a window of
+                  already-downloaded rows, so statuses outside that window were
+                  unreachable no matter how often you clicked it. */}
+              <nav className="queue-pager" aria-label="Queue pages">
+                <button
+                  type="button"
+                  className="queue-pager-btn"
+                  onClick={() => setPage(0)}
+                  disabled={page === 0}
+                  aria-label="First page"
+                >
+                  &laquo; First
+                </button>
+                <button
+                  type="button"
+                  className="queue-pager-btn"
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  disabled={page === 0}
+                  aria-label="Previous page"
+                >
+                  &lsaquo; Prev
+                </button>
+
+                <span className="queue-pager-status" aria-live="polite">
+                  {firstRowOnPage.toLocaleString()}&ndash;{lastRowOnPage.toLocaleString()}
+                  {' of '}
+                  <strong>{matchingRows.toLocaleString()}</strong>
+                  {' \u00b7 page '}{(page + 1).toLocaleString()}{' / '}{pageCount.toLocaleString()}
+                </span>
+
+                <button
+                  type="button"
+                  className="queue-pager-btn"
+                  onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+                  disabled={page >= pageCount - 1}
+                  aria-label="Next page"
+                >
+                  Next &rsaquo;
+                </button>
+                <button
+                  type="button"
+                  className="queue-pager-btn"
+                  onClick={() => setPage(pageCount - 1)}
+                  disabled={page >= pageCount - 1}
+                  aria-label="Last page"
+                >
+                  Last &raquo;
+                </button>
+              </nav>
             </div>
           )}
         </>
