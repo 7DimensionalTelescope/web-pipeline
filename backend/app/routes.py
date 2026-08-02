@@ -12,8 +12,9 @@ import sqlite3
 # Import utility functions
 from .utils import get_request_params, link_to_images
 from .const import DATA_DIR
-from .database import DatabaseV1Handler
+from .database import DatabaseV1Handler, get_database_handler
 import subprocess
+import threading
 from datetime import datetime, timezone, timedelta
 from functools import wraps
 
@@ -22,6 +23,12 @@ KST = timezone(timedelta(hours=9))
 
 from .utils import read_proc_status
 from .utils import group_image_qa_with_stats
+from .utils import (
+    read_monitored_disks,
+    resolve_allowed_path,
+    resolve_existing_path,
+    strip_data_root,
+)
 from pipeline.services.database import DatabaseHandler
 from pipeline.services.scheduler import Scheduler
 
@@ -30,6 +37,10 @@ load_dotenv()
 api_bp = Blueprint('pipeline', __name__)
 
 GROUP_LIMIT = 14
+
+# DatabaseHandler opens a connection pool on construction; building one per
+# request was the single largest source of latency on the status endpoints.
+get_db = get_database_handler
 
 def generate_nonce():
     g.nonce = base64.b64encode(os.urandom(16)).decode("ascii")
@@ -72,7 +83,15 @@ def add_header(response):
         max_age=3600
     )
 
-    response.headers["Cache-Control"] = "no-store"
+    # Only API responses must never be cached. Hashed static bundles and the
+    # image endpoint are immutable, so no-store there just re-downloads
+    # megabytes on every navigation.
+    IMMUTABLE_API_PATHS = ("/api/image", "/api/single_image")
+    if request.path.startswith("/api/") and not request.path.startswith(IMMUTABLE_API_PATHS):
+        response.headers["Cache-Control"] = "no-store"
+    elif "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "public, max-age=3600"
+
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["X-Frame-Options"] = "DENY"
@@ -93,28 +112,46 @@ def add_header(response):
 
 @api_bp.route('/api/status', methods=['GET'])
 def get_status():
-    """Get system status - returns cached values"""
+    """System status from the host monitor, with the data mounts merged in.
+
+    /opt/system-monitor only tracks the lyman mounts; balmer (where processed
+    data now lives) is measured here so the dashboard shows all of them.
+    """
     try:
         with open('/tmp/system_status.json', 'r') as f:
-            status=json.load(f)
-    except FileNotFoundError:
-        status ={}
+            status = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        status = {}
+
+    monitored = read_monitored_disks()
+    if monitored:
+        disk = status.get('disk') or {}
+        by_name = {p.get('name'): p for p in disk.get('partitions', []) if isinstance(p, dict)}
+        # Prefer the monitor's numbers where they exist, add the rest.
+        merged = []
+        for part in monitored:
+            existing = by_name.get(part['name'])
+            merged.append({**part, **(existing or {})})
+        disk['partitions'] = merged
+        status['disk'] = disk
+
     return jsonify(status)
 
 
 @api_bp.route('/api/pipeline-status')
 def get_pipeline_status():
     date = request.args.get('date')
-    obj = request.args.get('obj', None)  # Optional obj filter
-    filt = request.args.get('filt', None)  # Optional filt filter
-    
+
     if not date or not re.match(r'^\d{4}-\d{2}-\d{2}$', date):
         return jsonify([])
-    
+
     try:
-        process_data = DatabaseHandler().get_process_status(date, config_type='science')
-            
-        return jsonify(process_data)
+        process_data = get_db().get_process_status(date, config_type='science')
+        # get_process_status returns None for a night with no data. Serialising
+        # that as JSON null made the client blow up in .map() and keep the
+        # previously viewed date on screen, which looked like the page had
+        # silently snapped to the nearest date with data.
+        return jsonify(process_data if process_data is not None else [])
     except Exception as e:
         print(f"Error getting pipeline status: {e}")
         return jsonify([])
@@ -150,7 +187,7 @@ def get_masterframe_status():
     try:
         # DB stores masterframe (bias/dark/flat) jobs as config_type "preprocess", not "masterframe"
         # (see pipeline.path.name.NameHandler.config_properties)
-        masterframe_data = DatabaseHandler().get_process_status(date, config_type="preprocess")
+        masterframe_data = get_db().get_process_status(date, config_type="preprocess")
         return jsonify(masterframe_data if masterframe_data is not None else [])
     except Exception as e:
         print(f"Error getting masterframe status: {e}")
@@ -164,30 +201,40 @@ def get_text():
     
     if not file_path:
         return jsonify({'error': 'Missing file_path parameter'}), 400
-    
+
     try:
-        # Check if file exists
-        if not os.path.exists(file_path):
+        # Only ever read from the configured data/log roots; the raw query
+        # parameter used to be handed straight to open().
+        resolved = resolve_existing_path(file_path)
+
+        if resolved is None:
+            # Shorthand form: "<obj>_<filt>_<date>" or "<date>_<unit>" naming a
+            # config next to the night's products.
             vals = file_path.split("_")
+            candidates = []
             if len(vals) == 3:
-                obj = vals[0]
-                filt = vals[1]
-                date = vals[2]
-                file_path = "/lyman/data2/processed/" + date + "/" + obj + "/" + filt + "/" + f"{file_path}.yml"           
+                obj, filt, date = vals
+                candidates = [os.path.join(date, obj, filt, f"{file_path}.yml")]
             elif len(vals) == 2:
                 date = vals[0]
-                unit = vals[1]     
-                file_path = "/lyman/data2/processed/" + date + "/" +f"{file_path}.yml"           
+                candidates = [os.path.join(date, f"{file_path}.yml")]
             else:
                 return jsonify({'error': 'Invalid file path'}), 400
-            
-            if not os.path.exists(file_path):
-                return jsonify({'error': 'File not found'}), 404
-        
+
+            for candidate in candidates:
+                resolved = resolve_existing_path(candidate)
+                if resolved:
+                    break
+
+        if resolved is None:
+            return jsonify({'error': 'File not found'}), 404
+
+        file_path = resolved
+
         # Read file content
         with open(file_path, 'r') as file:
             content = file.read()
-            
+
         # Detect file type and format response accordingly
         if file_path.endswith(".json"):
             try:
@@ -225,8 +272,7 @@ def get_images():
     else:
         names = []
         for image in images_list:
-            image = image.replace(DATA_DIR, "")
-            names.append(os.path.basename(image))
+            names.append(os.path.basename(strip_data_root(image)))
         return jsonify({
                 "success": True,
                 "images": images_list,
@@ -304,8 +350,7 @@ def get_image():
                         images_list = base_images
                     
             if len(images_list) == 1:
-                filename = images_list[0]
-                filename = filename.replace(DATA_DIR, "")
+                filename = strip_data_root(images_list[0])
             elif len(images_list) == 0:
                 return jsonify({
                     "success": False,
@@ -316,18 +361,19 @@ def get_image():
                     "success": False,
                     "error": f"Multiple images found ({len(images_list)}), unable to determine which one to return"
                 }), 400   
-        if os.path.exists(filename):
-            print(filename)
-            return send_file(filename)
-        else:    
-            image_path = os.path.join(DATA_DIR, filename)
-            if os.path.exists(image_path) and os.path.isfile(image_path):
-                return send_file(image_path)
-            else:
-                return jsonify({
-                    "success": False,
-                    "error": "Image not found"
-                }), 404
+        # resolve_existing_path accepts an absolute path or one relative to any
+        # data root, and rejects anything outside the allowlist.
+        image_path = resolve_existing_path(filename)
+        if image_path is None:
+            return jsonify({
+                "success": False,
+                "error": "Image not found"
+            }), 404
+
+        response = send_file(image_path)
+        # Rendered figures never change once written.
+        response.headers["Cache-Control"] = "private, max-age=86400"
+        return response
     except Exception as e:
         return jsonify({
             "success": False,
@@ -346,17 +392,32 @@ def get_comments():
     
     if not comments_file:
         return jsonify({'error': 'Missing file_path parameter'}), 400
-    
+
+    # The path came straight from a query parameter and was passed to
+    # makedirs()/open("a") — confine it to the data roots before touching disk.
+    resolved = resolve_allowed_path(comments_file)
+    if resolved is None:
+        return jsonify({'error': 'Invalid file path'}), 400
+    comments_file = resolved
+
     if request.method == "POST":
         # Handle adding a new comment
         data = request.json
         if not data:
             return jsonify({"error": "No data provided"}), 400
 
+        missing = [k for k in ("author", "datetime", "comment") if not data.get(k)]
+        if missing:
+            return jsonify({"error": f"Missing field(s): {', '.join(missing)}"}), 400
+
+        # Newlines would forge extra comment records in the pipe-delimited file.
+        def clean(value):
+            return str(value).replace("\n", " ").replace("\r", " ").replace("|", "/")
+
         comment = {
-            "author": data["author"],
-            "datetime": data["datetime"],  # Keep consistent with frontend
-            "text": data["comment"]
+            "author": clean(data["author"]),
+            "datetime": clean(data["datetime"]),  # Keep consistent with frontend
+            "text": clean(data["comment"]),
         }
 
         # Ensure the directory exists
@@ -401,32 +462,37 @@ def validate_password():
 
 @api_bp.route('/api/rerun', methods=["POST"])
 def rerun_pipeline():
-    try:
-        date, unit, obj, filt, gain, n_binning, masterframe, target, dtype = get_request_params(request)
-        obs_params = {
-            'date': date,
-            'obj': obj,
-            'unit': unit,
-            'filter': filt,
-            'masterframe': bool(masterframe)
-        }
-        #np.save(f"/tmp/pipeline/request_{np.random.randint(0, 1000000)}.npy", obs_params)
-        return jsonify({
-            "success": True, 
-            "message": "Pipeline rerun completed successfully"
-        })
-    except Exception as e:
-        return jsonify({
-            "success": False, 
-            "error": str(e)
-        }), 500
+    # The body of this endpoint was commented out, but it still answered with
+    # "rerun completed successfully" so the UI reported success for a request
+    # that did nothing. Reruns go through /api/rerun-task (scheduler) instead.
+    return jsonify({
+        "success": False,
+        "error": "Direct rerun is not implemented; use the Queue tab to rerun a scheduled task.",
+    }), 501
+
+
+_service_status_cache = {"at": 0.0, "value": None}
 
 
 @api_bp.route('/api/service-status')
 def get_service_status():
     """
     Returns the raw status string (e.g. "active", "inactive", "failed", etc.).
+
+    Result is cached briefly so a page full of clients does not fork a
+    systemctl process on every poll.
     """
+    now = time.monotonic()
+    if _service_status_cache["value"] is not None and now - _service_status_cache["at"] < 5.0:
+        return _service_status_cache["value"]
+
+    status = _probe_service_status()
+    _service_status_cache["at"] = now
+    _service_status_cache["value"] = status
+    return status
+
+
+def _probe_service_status():
     try:
         out = subprocess.check_output(
             ["systemctl", "is-active", 'pipeline-trigger.service'],
@@ -490,20 +556,32 @@ def get_pipeline_log():
 @api_bp.route('/api/plot', methods=['GET'])
 def get_plot():
     image_type = request.args.get('type')
-    param = request.args.get('param').split(',')  # Required parameter filter
+    raw_param = request.args.get('param')
     version = request.args.get('version')  # Optional version filter (e.g., 'v1.0')
     date_min = request.args.get('dateMin') or None  # Optional minimum date filter (YYYY-MM-DD)
     date_max = request.args.get('dateMax') or None  # Optional maximum date filter (YYYY-MM-DD)
 
+    # Used to raise AttributeError on None and 500 the request.
+    if not raw_param:
+        return jsonify({'error': 'Missing "param" query parameter'}), 400
+
+    param = [p for p in raw_param.split(',') if p]
+    if not param:
+        return jsonify({'error': 'Empty "param" query parameter'}), 400
+
     try:
         # For science type with v1.0 version, use v1.0 science frame data
         if version == 'v1':
-            qa_data = DatabaseV1Handler().get_image_qa(param=param, date_min=date_min, date_max=date_max)
+            # DatabaseV1Handler.get_image_qa takes a single column name, not a
+            # list. Passing the split list made an unhashable-type TypeError
+            # surface as "no data available" for every v1 plot.
+            qa_data = DatabaseV1Handler().get_image_qa(
+                param=param[0], date_min=date_min, date_max=date_max
+            )
         else:
             # Use regular QA data (v2 pipeline)
-            
-            qa_data = DatabaseHandler().get_image_qa(param, image_type=image_type, date_min=date_min, date_max=date_max)
-            
+            qa_data = get_db().get_image_qa(param, image_type=image_type, date_min=date_min, date_max=date_max)
+
             if image_type == "dark":
                 qa_data = [item for item in qa_data if item["exptime"] == 100]
 
@@ -516,17 +594,14 @@ def get_plot():
                         qa_data = group_image_qa_with_stats(qa_data, param[0])
                 except ValueError:
                     pass
-            
-        # Convert datetime values to KST (assume incoming data is in KST)
-        #qa_data = convert_datetime_to_kst(qa_data)
-        
-        
-        if not qa_data:
-            return jsonify({'error': f'No {image_type} data available in database'}), 404
-        
-        return jsonify(qa_data)
-        
+
+        # An empty result is a valid answer ("this date has no data"), not an
+        # error. Returning 404 made the client discard the response and keep
+        # rendering whatever was previously loaded.
+        return jsonify(qa_data or [])
+
     except Exception as e:
+        current_app.logger.exception("get_plot")
         return jsonify({'error': str(e)}), 500
 
 @api_bp.route('/api/inst-log', methods=['GET'])

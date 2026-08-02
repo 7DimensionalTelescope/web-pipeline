@@ -27,6 +27,7 @@ function QA() {
   };
   
   const [plotData, setPlotData] = useState({}); // Store per-parameter data
+  const [plotErrors, setPlotErrors] = useState({}); // Per-plot fetch errors, keyed like plotData
   const [availableUnits, setAvailableUnits] = useState([]);
   const [availableFilters, setAvailableFilters] = useState([]);
   const [availableObjects, setAvailableObjects] = useState([]);
@@ -245,7 +246,7 @@ function QA() {
     if (image_names.size > availableImageNames.length) {
       setAvailableImageNames(Array.from(image_names).sort());
     }
-  }, [availableUnits, availableFilters, availableObjects]);
+  }, [availableUnits, availableFilters, availableObjects, availableImageNames]);
 
   // Fetch config and inst-log on mount (lightweight)
   useEffect(() => {
@@ -316,19 +317,31 @@ function QA() {
       
       const response = await fetch(url);
       const data = await response.json();
-      
-      if (!data.error) {
-        setPlotData(prev => ({
-          ...prev,
-          [dataKey]: data
-        }));
-        
-        // Extract metadata from the loaded data
-        
-        extractMetadata(data, dataType);
+
+      if (data && data.error) {
+        // A real server error. Record it so the plot can say so instead of
+        // silently continuing to display whatever was loaded last.
+        console.error(`Error fetching ${dataType}/${parameter}:`, data.error);
+        setPlotErrors(prev => ({ ...prev, [dataKey]: data.error }));
+        setPlotData(prev => ({ ...prev, [dataKey]: [] }));
+        return;
       }
+
+      // An empty array is a valid answer: this date range simply has no data.
+      // Cache it so we render "no data" rather than refetching every render.
+      const rows = Array.isArray(data) ? data : [];
+      setPlotErrors(prev => (prev[dataKey] ? { ...prev, [dataKey]: null } : prev));
+      setPlotData(prev => ({
+        ...prev,
+        [dataKey]: rows
+      }));
+
+      // Extract metadata from the loaded data
+      extractMetadata(rows, dataType);
     } catch (error) {
       console.error(`Error fetching ${dataType}/${parameter}:`, error);
+      setPlotErrors(prev => ({ ...prev, [dataKey]: error.message || 'Request failed' }));
+      setPlotData(prev => ({ ...prev, [dataKey]: [] }));
     } finally {
       setLoadingStates(prev => ({ ...prev, [dataKey]: false }));
     }
@@ -385,7 +398,7 @@ function QA() {
     const image_name = point.image_name;
     
     try {
-      const response = await fetch(`${baseurl}/single_image?image_name=${image_name}`);
+      const response = await fetch(`${baseurl}/single_image?image_name=${encodeURIComponent(image_name)}`);
       const data = await response.json();
       if (!response.ok || !data.success) {
         setPopupContent({
@@ -1161,18 +1174,50 @@ function QA() {
                 className={`plot-chart-container ${plot.chartType === 'histogram' ? 'plot-chart-container-histogram' : ''}`}
               >
                 {(() => {
-                  // Show loading message if no data is available yet
-                  if (Object.keys(plotData).length === 0) {
+                  const dataKey = `${plot.dataType}_${plot.parameter}_${plot.dateMin || ''}_${plot.dateMax || ''}_${plot.version || 'v1'}`;
+
+                  if (loadingStates[dataKey]) {
                     return (
                       <div className="loading-message">
                         Loading plot data...
                       </div>
                     );
                   }
-                  
+
+                  if (plotErrors[dataKey]) {
+                    return (
+                      <div className="loading-message">
+                        Could not load this plot: {plotErrors[dataKey]}
+                      </div>
+                    );
+                  }
+
+                  // Say so explicitly rather than drawing empty axes, which
+                  // was easy to misread as the previous selection still
+                  // being displayed.
+                  const rows = plotData[dataKey];
+                  if (Array.isArray(rows) && rows.length === 0) {
+                    const range = plot.dateMin || plot.dateMax
+                      ? ` between ${plot.dateMin || '...'} and ${plot.dateMax || '...'}`
+                      : '';
+                    return (
+                      <div className="loading-message">
+                        No {plot.dataType} data for {plot.parameter}{range}.
+                      </div>
+                    );
+                  }
+
+                  if (rows === undefined) {
+                    return (
+                      <div className="loading-message">
+                        Loading plot data...
+                      </div>
+                    );
+                  }
+
                   // Use memoized chart data (only recalculates when dependencies change)
                   const chartData = memoizedChartData[plot.id];
-                  
+
                   // Use memoized ChartRenderer component - won't re-render when sliderValues changes
                   return (
                     <ChartRenderer

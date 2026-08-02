@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import '../styles/Overview.css';
-import { baseurl } from '../config';
+import { baseurl, REFRESH_INTERVALS } from '../config';
+import { usePolling } from '../hooks/usePolling';
 import axios from 'axios';
 import { Chart as ChartJS, LineElement, PointElement, CategoryScale, LinearScale, Tooltip, Legend } from 'chart.js';
 import { Line } from 'react-chartjs-2';
@@ -41,64 +42,53 @@ function Overview({ onPlotClick }) {
   const [selectedUnits, setSelectedUnits] = useState({});
   const [schedulerData, setSchedulerData] = useState([]);
 
-  useEffect(() => {
-    const fetchStatus = () => {
-      fetch(baseurl+'/service-status')
-        .then(res => res.text())
-        .then(status => {
-          setServiceStatus(status.charAt(0).toUpperCase() + status.slice(1));
-          setLastUpdated(new Date().toLocaleString());
-        })
-        .catch(() => setServiceStatus('Unknown'));
-    };
-
-    fetchStatus(); // initial fetch
-    const interval = setInterval(fetchStatus, 10000); // every 10 seconds
-
-    return () => clearInterval(interval);
+  const fetchStatus = useCallback(async () => {
+    try {
+      const res = await fetch(baseurl + '/service-status');
+      const status = await res.text();
+      setServiceStatus(status.charAt(0).toUpperCase() + status.slice(1));
+      setLastUpdated(new Date().toLocaleString());
+    } catch {
+      setServiceStatus('Unknown');
+    }
   }, []);
 
+  usePolling(fetchStatus, REFRESH_INTERVALS.serviceStatus);
+
+  // Masterframe trend plots cover the full history and are expensive to
+  // build, so they are fetched once on mount rather than on the poll timer.
   useEffect(() => {
-    fetch(baseurl + '/plot?type=bias&param=clipmed,clipstd')
-      .then(res => res.json())
-      .then(data => {
-        if (!data.error) setBiasPlotData(data);
-      });
-    fetch(baseurl + '/plot?type=dark&param=uniform')
-      .then(res => res.json())
-      .then(data => {
-        if (!data.error) setDarkPlotData(data);
-      });
-    fetch(baseurl + '/plot?type=flat&param=sigmean')
-      .then(res => res.json())
-      .then(data => {
-        if (!data.error) setFlatPlotData(data);
-      });
-    
-    // Fetch scheduler data
-    axios.get(baseurl + '/scheduler')
-      .then(response => {
-        const data = Array.isArray(response.data) ? response.data : (response.data.data || []);
-        setSchedulerData(data);
-      })
-      .catch(err => {
-        console.error('Error fetching scheduler data:', err);
-      });
-    
-    // Set up interval for scheduler data
-    const interval = setInterval(() => {
-      axios.get(baseurl + '/scheduler')
-        .then(response => {
-          const data = Array.isArray(response.data) ? response.data : (response.data.data || []);
-          setSchedulerData(data);
+    const plots = [
+      ['/plot?type=bias&param=clipmed,clipstd', setBiasPlotData],
+      ['/plot?type=dark&param=uniform', setDarkPlotData],
+      ['/plot?type=flat&param=sigmean', setFlatPlotData],
+    ];
+    let cancelled = false;
+    plots.forEach(([path, setter]) => {
+      fetch(baseurl + path)
+        .then(res => res.json())
+        .then(data => {
+          if (cancelled) return;
+          // The API now answers [] for "no rows" rather than a 404 body, so
+          // an empty result renders an empty chart instead of being dropped.
+          if (!data.error) setter(data);
         })
-        .catch(err => {
-          console.error('Error fetching scheduler data:', err);
-        });
-    }, 10000);
-    
-    return () => clearInterval(interval);
+        .catch(err => console.error(`Error fetching ${path}:`, err));
+    });
+    return () => { cancelled = true; };
   }, []);
+
+  const fetchScheduler = useCallback(async () => {
+    try {
+      const response = await axios.get(baseurl + '/scheduler');
+      const data = Array.isArray(response.data) ? response.data : (response.data.data || []);
+      setSchedulerData(data);
+    } catch (err) {
+      console.error('Error fetching scheduler data:', err);
+    }
+  }, []);
+
+  usePolling(fetchScheduler, REFRESH_INTERVALS.scheduler);
 
   useEffect(() => {
     // After all plot data is loaded, initialize selectedUnits if not set
@@ -189,10 +179,9 @@ function Overview({ onPlotClick }) {
 
     const datasets = selectedUnitsList.map((unit, idx) => {
       const color = TABLEAU_20[idx % TABLEAU_20.length];
-      const entries = unitData[unit] || [];
-      
-      // Sort entries by date
-      entries.sort((a, b) => {
+      // Copy before sorting: sort() mutates in place, and these arrays hold
+      // the same objects as the plotData state.
+      const entries = [...(unitData[unit] || [])].sort((a, b) => {
         const dateA = a.nightdate ? new Date(a.nightdate) : new Date(0);
         const dateB = b.nightdate ? new Date(b.nightdate) : new Date(0);
         return dateA - dateB;
@@ -353,6 +342,42 @@ function Overview({ onPlotClick }) {
     return { annotations };
   }
 
+  // These were called inline in JSX, so every scheduler poll re-grouped,
+  // re-sorted and re-deduplicated years of masterframe records and handed
+  // Chart.js brand-new dataset objects to diff. They only depend on the
+  // fetched data and the unit checkboxes.
+  const biasChartData = useMemo(
+    () => getPlotChartData(biasPlotData, 'bias'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [biasPlotData, selectedUnits]
+  );
+  const darkChartData = useMemo(
+    () => getPlotChartData(darkPlotData, 'dark'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [darkPlotData, selectedUnits]
+  );
+  const flatChartData = useMemo(
+    () => getPlotChartData(flatPlotData, 'flat'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [flatPlotData, selectedUnits]
+  );
+
+  const biasAnnotations = useMemo(
+    () => getYearChangeAnnotations(biasPlotData, 'bias'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [biasPlotData]
+  );
+  const darkAnnotations = useMemo(
+    () => getYearChangeAnnotations(darkPlotData, 'dark'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [darkPlotData]
+  );
+  const flatAnnotations = useMemo(
+    () => getYearChangeAnnotations(flatPlotData, 'flat'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [flatPlotData]
+  );
+
   // Tooltip callbacks for all plots copied exactly from _overview.js
   const tooltipTitleCallback = function(context) {
     let date = context[0].parsed.x;
@@ -498,7 +523,7 @@ function Overview({ onPlotClick }) {
           <div className="plot-container">
             {biasPlotData ? (
               <Line
-                data={getPlotChartData(biasPlotData, 'bias')}
+                data={biasChartData}
                 options={{
                   responsive: false,
                   maintainAspectRatio: false,
@@ -526,7 +551,7 @@ function Overview({ onPlotClick }) {
                       }
                     },
                     title: { display: true, text: 'Bias CLIPMED vs DATE-OBS' },
-                    annotation: getYearChangeAnnotations(biasPlotData, 'bias'),
+                    annotation: biasAnnotations,
                     tooltip: {
                       callbacks: {
                         title: tooltipTitleCallback,
@@ -579,7 +604,7 @@ function Overview({ onPlotClick }) {
           <div className="plot-container">
             {darkPlotData ? (
               <Line
-                data={getPlotChartData(darkPlotData, 'dark')}
+                data={darkChartData}
                 options={{
                   responsive: false,
                   maintainAspectRatio: false,
@@ -607,7 +632,7 @@ function Overview({ onPlotClick }) {
                       }
                     },
                     title: { display: true, text: 'Dark UNIFORM vs DATE-OBS' },
-                    annotation: getYearChangeAnnotations(darkPlotData, 'dark'),
+                    annotation: darkAnnotations,
                     tooltip: {
                       callbacks: {
                         title: tooltipTitleCallback,
@@ -667,7 +692,7 @@ function Overview({ onPlotClick }) {
           <div className="plot-container">
             {flatPlotData ? (
               <Line
-                data={getPlotChartData(flatPlotData, 'flat')}
+                data={flatChartData}
                 options={{
                   responsive: false,
                   maintainAspectRatio: false,
@@ -695,7 +720,7 @@ function Overview({ onPlotClick }) {
                       }
                     },
                     title: { display: true, text: 'Flat SIGMEAN vs DATE-OBS' },
-                    annotation: getYearChangeAnnotations(flatPlotData, 'flat'),
+                    annotation: flatAnnotations,
                     tooltip: {
                       callbacks: {
                         title: tooltipTitleCallback,

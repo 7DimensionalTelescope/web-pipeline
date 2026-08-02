@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useReactTable, getCoreRowModel, getSortedRowModel, flexRender } from "@tanstack/react-table";
 import axios from "axios";
-import { baseurl } from '../config';
+import { baseurl, REFRESH_INTERVALS } from '../config';
+import { usePolling } from '../hooks/usePolling';
 import "../styles/PipelineTable.css";
 import "../styles/Queue.css";
 import CircularProgress from '@mui/material/CircularProgress';
@@ -93,13 +94,12 @@ const Queue = () => {
     }
   }, []);
 
+  // Background poll, suspended while the tab is hidden (see usePolling).
+  const pollQueue = useCallback(() => fetchQueueData(false), [fetchQueueData]);
+  usePolling(pollQueue, REFRESH_INTERVALS.scheduler, { immediate: false });
+
   useEffect(() => {
-    fetchQueueData(true);
-    // Set up interval for background polling (no spinner)
-    const interval = setInterval(() => {
-      fetchQueueData(false);
-    }, 10000);
-    return () => clearInterval(interval);
+    fetchQueueData(true); // first load shows the spinner
   }, [fetchQueueData]);
 
   useEffect(() => {
@@ -179,24 +179,12 @@ const Queue = () => {
       });
   }, []);
 
-  // Build query string for images endpoint
-  const buildQueryString = useCallback((row, extraParams = {}) => {
-    // Convert nightdate from GMT format to YYYY-MM-DD format if available
-    const dateStr = row.nightdate ? new Date(row.nightdate).toISOString().slice(0, 10) : (row.date || '');
-    
-    const baseParams = {
-      nightdate: dateStr,
-      obj: row.object || row.obj || '',
-      unit: row.unit || '',
-      filt: row.filter || row.filt || '',
-      ...extraParams
-    };
-    return new URLSearchParams(baseParams).toString();
-  }, []);
+  // Note: images are looked up by config path here, so the nightdate/obj/unit
+  // query-string builder PipelineTable uses is not needed in this component.
 
   const handleImageClick = useCallback(async (row) => {
     try {
-      const response = await axios.get(baseurl+`/images?config=${(row.config)}`);
+      const response = await axios.get(baseurl+`/images?config=${encodeURIComponent(row.config)}`);
       if (!response.data.success) {
         console.error('Error fetching images:', response.data.error);
         setPopupContent(response.data.error || 'Error loading images');
@@ -212,11 +200,11 @@ const Queue = () => {
       console.error('Error fetching images:', err);
       setPopupContent({ type: 'error', content: 'Failed to load images' });
     }
-  }, [buildQueryString]);
+  }, []);
 
   const handleSingleImageClick = useCallback(async (filename) => {
     try {
-      const response = await axios.get(baseurl+`/image?filename=${filename}`, {
+      const response = await axios.get(baseurl+`/image?filename=${encodeURIComponent(filename)}`, {
         responseType: 'blob'  // Set the responseType to 'blob' to handle image data
       });
       const imageBlob = response.data;
@@ -229,7 +217,7 @@ const Queue = () => {
 
   const handleStashClick = useCallback(async (index) => {
     try {
-      const response = await axios.post(baseurl + `/stash-task?index=${index}`);
+      await axios.post(baseurl + `/stash-task?index=${index}`);
       fetchQueueData(true);
     } catch (err) {
       console.error('Error calling stash-task:', err);
@@ -239,7 +227,7 @@ const Queue = () => {
 
   const handleRemoveClick = useCallback(async (index) => {
     try {
-      const response = await axios.post(baseurl + `/remove-task?index=${index}`);
+      await axios.post(baseurl + `/remove-task?index=${index}`);
       fetchQueueData(true);
     } catch (err) {
       console.error('Error calling remove-task:', err);
@@ -249,7 +237,7 @@ const Queue = () => {
 
   const handleRerunClick = useCallback(async (index) => {
     try {
-      const response = await axios.post(baseurl + `/rerun-task?index=${index}`);
+      await axios.post(baseurl + `/rerun-task?index=${index}`);
       fetchQueueData(true);
     } catch (err) {
       console.error('Error calling rerun-task:', err);
@@ -526,7 +514,7 @@ const Queue = () => {
         },
       },
     ],
-    [handleContentClick, handleImageClick, handleStashClick, handleRemoveClick, handleRerunClick, queueData, buildQueryString, requestPasswordForAction]
+    [handleContentClick, handleImageClick, handleStashClick, handleRemoveClick, handleRerunClick, requestPasswordForAction]
   );
 
 
@@ -862,7 +850,7 @@ const Queue = () => {
                         <div key={index} className="image-item">
                           <h4>{popupContent.names[index]}</h4>
                           <img
-                            src={baseurl+`/image?filename=${imageName}`}
+                            src={baseurl+`/image?filename=${encodeURIComponent(imageName)}`}
                             alt={popupContent.names[index]}
                             width="200"
                             height="200"

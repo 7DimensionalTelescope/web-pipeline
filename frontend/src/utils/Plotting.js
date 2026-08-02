@@ -389,11 +389,13 @@ export const ChartRenderer = memo(({
   getCutoffAnnotations,
   toChileLocalTime,
   toChileLocalDate,
-  pipelineVersion = 'v21',
+  pipelineVersion = 'v1', // was 'v21', a typo that matched no known version
   onPointClick
 }) => {
   if (!chartData) {
-    const dataKey = `${plot.dataType}_${plot.parameter}`;
+    // Must match the key QA.js builds, which also carries the date range and
+    // version; without them this never matched and the loading state was lost.
+    const dataKey = `${plot.dataType}_${plot.parameter}_${plot.dateMin || ''}_${plot.dateMax || ''}_${plot.version || pipelineVersion}`;
     if (loadingStates[dataKey]) {
       return (
         <div className="loading-message">

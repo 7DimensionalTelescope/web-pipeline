@@ -7,12 +7,121 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import os
-from .const import DATA_DIR
+import shutil
+import threading
+import time
+from .const import DATA_DIR, DATA_ROOTS, MASTERFRAME_ROOTS, ALLOWED_READ_ROOTS, MONITORED_DISKS
 
 from collections import defaultdict
 import datetime
 import numpy as np
 from typing import List, Dict, Any, Optional
+
+
+def _norm_root(root: str) -> str:
+    """Absolute, symlink-free root with exactly one trailing separator."""
+    return os.path.realpath(root) + os.sep
+
+
+def resolve_allowed_path(candidate: str) -> Optional[str]:
+    """Resolve ``candidate`` to a real path inside one of ALLOWED_READ_ROOTS.
+
+    ``candidate`` may be absolute, or relative to any of the data roots. Returns
+    the resolved absolute path, or None when it escapes the allowlist (which is
+    what stops ``../../etc/passwd`` style query parameters).
+    """
+    if not candidate:
+        return None
+
+    roots = [_norm_root(r) for r in ALLOWED_READ_ROOTS]
+
+    if os.path.isabs(candidate):
+        # An absolute path is taken at face value; it either lands inside an
+        # allowed root or it is rejected. Never silently re-anchor it.
+        candidates = [candidate]
+    else:
+        candidates = [
+            os.path.join(root, candidate)
+            for root in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS)
+        ]
+
+    for path in candidates:
+        real = os.path.realpath(path)
+        if any(real == root.rstrip(os.sep) or real.startswith(root) for root in roots):
+            return real
+    return None
+
+
+def resolve_existing_path(candidate: str) -> Optional[str]:
+    """Like resolve_allowed_path but also requires the file to exist."""
+    if not candidate:
+        return None
+
+    roots = [_norm_root(r) for r in ALLOWED_READ_ROOTS]
+
+    if os.path.isabs(candidate):
+        # An absolute path is taken at face value; it either lands inside an
+        # allowed root or it is rejected. Never silently re-anchor it.
+        candidates = [candidate]
+    else:
+        candidates = [
+            os.path.join(root, candidate)
+            for root in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS)
+        ]
+
+    for path in candidates:
+        real = os.path.realpath(path)
+        if not os.path.isfile(real):
+            continue
+        if any(real.startswith(root) for root in roots):
+            return real
+    return None
+
+
+def strip_data_root(path: str) -> str:
+    """Drop whichever data root ``path`` sits under, leaving a relative path."""
+    for root in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS):
+        root = root if root.endswith(os.sep) else root + os.sep
+        if path.startswith(root):
+            return path[len(root):]
+    return path
+
+
+_disk_cache: Dict[str, Any] = {"at": 0.0, "value": []}
+_disk_lock = threading.Lock()
+DISK_CACHE_TTL = 60.0
+
+
+def read_monitored_disks(ttl: float = DISK_CACHE_TTL) -> List[Dict[str, Any]]:
+    """Disk usage for every mount in MONITORED_DISKS.
+
+    These are NFS mounts, so the result is cached: statvfs on an unreachable
+    server blocks, and the dashboard polls this on a timer.
+    """
+    now = time.monotonic()
+    with _disk_lock:
+        if now - _disk_cache["at"] < ttl and _disk_cache["value"]:
+            return _disk_cache["value"]
+
+    partitions = []
+    for disk in MONITORED_DISKS:
+        try:
+            usage = shutil.disk_usage(disk["path"])
+        except OSError:
+            continue  # mount is down or not present on this host
+        partitions.append({
+            "name": disk["name"],
+            "path": disk["path"],
+            "total": usage.total,
+            "used": usage.used,
+            "free": usage.free,
+            "percent": round(usage.used / usage.total * 100, 1) if usage.total else 0.0,
+        })
+
+    with _disk_lock:
+        _disk_cache["at"] = now
+        _disk_cache["value"] = partitions
+    return partitions
 
 
 def get_request_params(request):
@@ -51,48 +160,38 @@ def get_request_params(request):
         return nightdate, None, obj, filt, gain, n_binning, masterframe, target, dtype
 
 
-def link_to_images(nightdate=None, obj=None, unit=None, filt=None, masterframe=False, config=None):
+def _glob_figures(images_path):
     import glob
-    from .const import MASTERFRAME_DIR, DATA_DIR
-    from pathlib import Path
 
+    if not os.path.isdir(images_path):
+        return []
+    return glob.glob(images_path + "/*/*.jpg") + glob.glob(images_path + "/*.jpg")
+
+
+def link_to_images(nightdate=None, obj=None, unit=None, filt=None, masterframe=False, config=None):
     if config:
-        path = os.path.dirname(config)
-        image_path = os.path.join(path, "figures")
-        if os.path.exists(image_path):
-            images = glob.glob(image_path + "/*/*.jpg")
-            images += glob.glob(image_path + "/*.jpg")
-        else:
-            base_folder = Path(MASTERFRAME_DIR)
-            
-            images = []
-        return images
+        resolved = resolve_allowed_path(os.path.dirname(config))
+        if resolved is None:
+            return []
+        return _glob_figures(os.path.join(resolved, "figures"))
 
-    
-    if masterframe:
-        base_folder = Path(MASTERFRAME_DIR)
-    else:
-        base_folder = Path(DATA_DIR)
+    if not nightdate:
+        return []
 
-    
-
-    base_folder = os.path.join(base_folder, nightdate)
-
-    if masterframe:
-        if unit:
-            base_folder = os.path.join(base_folder, unit)
-    else:
-        if obj and filt:
+    # A night can live on either storage server, so try each root in turn.
+    roots = MASTERFRAME_ROOTS if masterframe else DATA_ROOTS
+    for root in roots:
+        base_folder = os.path.join(root, nightdate)
+        if masterframe:
+            if unit:
+                base_folder = os.path.join(base_folder, unit)
+        elif obj and filt:
             base_folder = os.path.join(base_folder, obj, filt)
 
-    images_path = os.path.join(base_folder, "figures")
-    if os.path.exists(images_path):
-        images = glob.glob(images_path + "/*/*.jpg")
-        images += glob.glob(images_path + "/*.jpg")
-
-    else:
-        images = []
-    return images
+        images = _glob_figures(os.path.join(base_folder, "figures"))
+        if images:
+            return images
+    return []
 
 
 @dataclass(frozen=True)

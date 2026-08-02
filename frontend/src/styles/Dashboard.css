@@ -142,8 +142,34 @@ body {
 .local-time {
   padding: 0px;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   width: 100%;
+}
+
+/* Manual refresh, so a longer poll interval never leaves you waiting */
+.refresh-button {
+  margin-left: 6px;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #6B7280;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.refresh-button:hover {
+  background: #E5E7EB;
+  color: #111827;
+}
+
+.disk-path {
+  color: #9CA3AF;
+  font-weight: 400;
+  font-size: 11px;
 }
 
 .time-text {

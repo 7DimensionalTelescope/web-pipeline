@@ -128,7 +128,7 @@ const PipelineTable = ({ initialDate }) => {
   useEffect(() => {
     let cancelled = false;
     axios
-      .get(baseurl + "filter-definitions")
+      .get(baseurl + "/filter-definitions")
       .then((res) => {
         if (cancelled) return;
         const { all_filters, broad_filters, narrow_and_wide } = res.data || {};
@@ -162,19 +162,35 @@ const PipelineTable = ({ initialDate }) => {
     }
   }, [initialDate]);
 
+  // Which date the newest in-flight request belongs to. Responses for any
+  // other date are dropped: switching dates quickly used to let a slow earlier
+  // response land last and overwrite the date you actually asked for.
+  const activeDateRef = useRef(selectedDate);
+
+  // Normalise whatever the API returns into a row array. /pipeline-status
+  // answers `null` for a night with no data, and the old code called .map() on
+  // it, threw, and left the previous date's rows on screen - which read as the
+  // page quietly showing you the nearest date that did have data.
+  const toRows = (raw, prefix) => {
+    const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
+    return list.map((item, index) => ({
+      ...item,
+      id: item.id || `${prefix}-row-${index}`,
+    }));
+  };
+
   // Fetch science images data
   const fetchPipelineData = useCallback(async (date, showSpinner = false) => {
     if (showSpinner) setShowLoading(true);
     try {
-      const response = await axios.get(baseurl+`/pipeline-status?date=${date}`);
-      const dataWithIds = response.data.map((item, index) => ({
-        ...item,
-        id: item.id || `science-row-${index}`,
-      }));
-      setPipelineData(dataWithIds);
+      const response = await axios.get(baseurl + `/pipeline-status?date=${encodeURIComponent(date)}`);
+      if (activeDateRef.current !== date) return; // superseded by a newer date
+      setPipelineData(toRows(response.data, "science"));
       setError(null);
     } catch (err) {
       console.error("Error fetching pipeline data:", err);
+      if (activeDateRef.current !== date) return;
+      setPipelineData([]); // never keep another date's rows visible
       setError("Failed to load pipeline data");
     } finally {
       if (showSpinner) setShowLoading(false);
@@ -185,17 +201,14 @@ const PipelineTable = ({ initialDate }) => {
   const fetchMasterframeData = useCallback(async (date, showSpinner = false) => {
     if (showSpinner) setShowLoading(true);
     try {
-      const response = await axios.get(baseurl+`/masterframe-status?date=${date}`);
-      const raw = response.data;
-      const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
-      const dataWithIds = list.map((item, index) => ({
-        ...item,
-        id: item.id || `masterframe-row-${index}`,
-      }));
-      setMasterframeData(dataWithIds);
+      const response = await axios.get(baseurl + `/masterframe-status?date=${encodeURIComponent(date)}`);
+      if (activeDateRef.current !== date) return;
+      setMasterframeData(toRows(response.data, "masterframe"));
       setError(null);
     } catch (err) {
       console.error("Error fetching masterframe data:", err);
+      if (activeDateRef.current !== date) return;
+      setMasterframeData([]);
       setError("Failed to load masterframe data");
     } finally {
       if (showSpinner) setShowLoading(false);
@@ -227,6 +240,7 @@ const PipelineTable = ({ initialDate }) => {
   }, [popupContent]);
 
   const refreshData = useCallback(() => {
+    activeDateRef.current = selectedDate;
     setShowLoading(true);
     return Promise.all([
       fetchPipelineData(selectedDate, true),
@@ -234,8 +248,13 @@ const PipelineTable = ({ initialDate }) => {
     ]).then(() => setShowLoading(false));
   }, [selectedDate, fetchPipelineData, fetchMasterframeData]);
 
-  // On date change, show spinner and fetch with showSpinner=true
+  // On date change clear immediately, then fetch. Clearing first means an
+  // empty night shows "no data for this date" instead of the last date's rows.
   useEffect(() => {
+    activeDateRef.current = selectedDate;
+    setPipelineData([]);
+    setMasterframeData([]);
+    setError(null);
     refreshData();
   }, [selectedDate, refreshData]);
 
@@ -353,7 +372,7 @@ const PipelineTable = ({ initialDate }) => {
 
   const handleSingleImageClick = useCallback(async (filename) => {
     try {
-      const response = await axios.get(baseurl+`/image?filename=${filename}`, {
+      const response = await axios.get(baseurl+`/image?filename=${encodeURIComponent(filename)}`, {
         responseType: 'blob'  // Set the responseType to 'blob' to handle image data
       });
       const imageBlob = response.data;
@@ -422,7 +441,11 @@ const PipelineTable = ({ initialDate }) => {
         fetchMasterframeData(selectedDate);
       } catch (err) {
         console.error("Error sending rerun request:", err);
-        alert("Failed to send rerun request: " + err.message);
+        // Surface what the server actually said. /api/rerun is not implemented
+        // and now says so (501) instead of reporting a success that never
+        // happened.
+        const detail = err.response?.data?.error || err.message;
+        alert("Rerun was not started: " + detail);
       }
     }
   }, [selectedDate, fetchPipelineData, fetchMasterframeData, buildQueryString]);
@@ -755,15 +778,19 @@ const PipelineTable = ({ initialDate }) => {
       {showLoading ? (
         <div className="loading-box">
           <CircularProgress />
-          <p>No data available. The observation may not have been made yet, or the data has not been processed.</p>
+          <p>Loading data for {selectedDate}…</p>
         </div>
       ) : error ? (
         <div className="error-box">
           <p>{error}</p>
         </div>
       ) : (pipelineData.length === 0 && masterframeData.length === 0) ? (
+        /* Name the date explicitly. The table is now always cleared before a
+           new fetch, so an empty night can no longer be mistaken for the
+           previously viewed date's results. */
         <div className="loading-box">
-          <p>No data available. The observation may not have been made yet, or the data has not been processed.</p>
+          <p><strong>No data for {selectedDate}.</strong></p>
+          <p>The observation may not have been made on this night, or the data has not been processed yet.</p>
         </div>
       ) : (
         <>
@@ -1023,7 +1050,7 @@ const PipelineTable = ({ initialDate }) => {
                         <div key={index} className="image-item">
                           <h4>{popupContent.names[index]}</h4>
                           <img
-                            src={baseurl+`/image?filename=${imageName}`}
+                            src={baseurl+`/image?filename=${encodeURIComponent(imageName)}`}
                             alt={popupContent.names[index]}
                             width="200"
                             height="200"

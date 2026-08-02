@@ -1,16 +1,32 @@
 // Centralized configuration for the application
 export const config = {
   // API Base URL configuration
-  // Change this to switch between development and production environments
-  baseurl: '/pipeline/api/',
-  
+  // Change this to switch between development and production environments.
+  // No trailing slash: every call site writes `baseurl + '/endpoint'`, and the
+  // old trailing slash produced '/pipeline/api//endpoint' (which only worked
+  // because nginx collapses duplicate slashes by default).
+  baseurl: '/pipeline/api',
+
   // Alternative configurations (uncomment one to use):
-  //baseurl: 'http://localhost:1111/api/',  // For local development
-  // baseurl: 'https://your-production-domain.com/api/',  // For production
+  //baseurl: 'http://localhost:1111/api',  // For local development
+  // baseurl: 'https://your-production-domain.com/api',  // For production
 };
 
 // Export the baseurl for easy access
 export const { baseurl } = config;
+
+// How often each panel re-queries the API, in milliseconds.
+//
+// These were 5s (dashboard) and 10s (overview/queue), which meant a tab left
+// open generated ~17k requests an hour and made the tables flicker while you
+// were reading them. Polling is also suspended entirely when the tab is
+// hidden - see hooks/usePolling.js.
+export const REFRESH_INTERVALS = {
+  systemStatus: 30000,   // /status  - host metrics, updated by a 1s daemon anyway
+  serviceStatus: 60000,  // /service-status - systemd unit state, rarely changes
+  scheduler: 20000,      // /scheduler - queue contents
+  pipelineTable: 120000, // /pipeline-status - a night's results change slowly
+};
 
 // QA Parameters Configuration
 // Available parameters organized by data type with type information

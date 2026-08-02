@@ -17,12 +17,32 @@ from pipeline.services.database import (  # type: ignore
     DatabaseHandler,
 )
 
+import threading
+
+_handler = None
+_handler_lock = threading.Lock()
+
+
+def get_database_handler() -> DatabaseHandler:
+    """Process-wide DatabaseHandler.
+
+    Constructing one per request opened a fresh connection pool each time,
+    which dominated the latency of every status/plot endpoint.
+    """
+    global _handler
+    if _handler is None:
+        with _handler_lock:
+            if _handler is None:
+                _handler = DatabaseHandler()
+    return _handler
+
+
 class DatabaseV1Handler:
     """Database connection wrapper for the web pipeline backend"""
-    
+
     def __init__(self):
         """Initialize database connection"""
-        self.database_handler = DatabaseHandler().process_status
+        self.database_handler = get_database_handler().process_status
 
     
     def get_image_qa(self, param: Optional[str] = None, 
@@ -61,8 +81,13 @@ class DatabaseV1Handler:
                         count_params.append(date_max)
                     
                     where_clause = " AND ".join(where_clauses)
-                    
-                    # Note: param is always specified
+
+                    # Callers sometimes hand over the comma-split list from the
+                    # query string; take the first entry rather than raising
+                    # "unhashable type: list" on the lookup below.
+                    if isinstance(param, (list, tuple)):
+                        param = param[0] if param else None
+
                     if param not in param_to_column:
                         return []
                     db_column = param_to_column[param]
