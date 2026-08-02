@@ -190,14 +190,12 @@
 }
 
 .scheduler-status-badge {
-  /* White label on the raw status hue failed WCAG AA for most statuses
-     (processing measured 1.97:1). Clamping lightness in oklch keeps the hue -
-     and therefore the colour's meaning - while making the text readable. The
-     plain declaration above is the fallback for browsers without relative
-     colour syntax. */
+  /* Full-brightness status hue with an auto-flipped label - see the matching
+     rule in Queue.css. Darkening the badge instead lost the signal value of
+     the bright colours. */
   background-color: var(--status-color, #6c757d);
-  background-color: oklch(from var(--status-color, #6c757d) min(l, 0.52) c h);
   color: white;
+  color: oklch(from var(--status-color, #6c757d) clamp(0, (0.60 - l) * 1000, 1) 0 0);
   padding: 2px 8px;
   border-radius: 4px;
   font-size: 12px;

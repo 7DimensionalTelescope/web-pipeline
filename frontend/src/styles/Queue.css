@@ -25,13 +25,17 @@
    failed/red #FF0000 4.0:1, pending/grey #6C757D 4.7:1, stashed/purple
    #6F42C1 6.5:1.
 
-   Clamping OKLCh lightness to 0.52 keeps hue and chroma - so green still
-   reads green, orange still orange - while guaranteeing white text passes AA:
-   orange 5.7:1, grey 5.5:1, teal 5.1:1, green 5.0:1, red 5.4:1,
-   purple 6.5:1 (already dark enough, left untouched by the clamp).
+   Darkening the badge to carry white text was tried first and made the palette
+   muddy - orange in particular stopped looking like orange, which defeats the
+   point of colour-coding a status people scan for. Instead the background
+   keeps its exact hue AND brightness and the LABEL flips to whichever of
+   black/white is readable on it. Measured contrast at full brightness:
+   orange 10.6:1 (black), teal 6.9:1 (black), green 6.7:1 (black),
+   red 5.3:1 (black), grey 4.7:1 (white), purple 6.5:1 (white),
+   dark red 10.0:1 (white). All pass AA.
 
-   Browsers without relative colour syntax fall back to the previous
-   behaviour via the first declaration, so nothing breaks.
+   Browsers without relative colour syntax fall back to white text via the
+   preceding declaration, so nothing breaks.
    ------------------------------------------------------------------------ */
 
 .status-badge,
@@ -40,11 +44,16 @@
   align-items: center;
   justify-content: center;
   min-height: 24px; /* WCAG 2.2 target size */
+  /* Keep the status hue at FULL brightness - it is the thing operators read at
+     a glance - and get contrast by flipping the label instead of muting the
+     badge. Darkening the background made orange muddy and lost the signal.
+     oklch(L 0 0) is greyscale: the clamp picks black on light badges (orange,
+     green, teal, red, grey) and white on dark ones (purple, dark red).
+     The two plain declarations above are the fallback for browsers without
+     relative colour syntax. */
   background-color: var(--status-color, var(--status-neutral-solid));
-  background-color: oklch(
-    from var(--status-color, #6c757d) min(l, 0.52) c h
-  );
   color: var(--color-text-inverse);
+  color: oklch(from var(--status-color, #6c757d) clamp(0, (0.60 - l) * 1000, 1) 0 0);
   text-align: center;
   border-radius: var(--radius-sm);
   font-weight: var(--font-weight-medium);

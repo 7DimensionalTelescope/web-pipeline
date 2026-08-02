@@ -969,7 +969,10 @@
 
 /* was #FFA500 - 2.0:1 on white; --status-warn-text is 5.2:1 */
 .warning-icon {
-  color: var(--status-warn-text);
+  /* The icon is a graphic signal, not body text: keep it the original bright
+     amber so a problem is visible at a glance. The adjacent label carries the
+     darker, readable colour. */
+  color: var(--status-warn-graphic);
 }
 
 .warning-text {
@@ -979,7 +982,8 @@
 
 /* was #FF0000 - 4.0:1 on white; --status-error-text is 5.6:1 */
 .error-icon {
-  color: var(--status-error-text);
+  /* As .warning-icon: full-strength red, so errors still jump out. */
+  color: var(--status-error-graphic);
 }
 
 .error-text {

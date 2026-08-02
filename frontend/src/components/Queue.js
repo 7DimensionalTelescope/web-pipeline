@@ -365,7 +365,7 @@ const Queue = () => {
     if (showSpinner) setShowLoading(true);
     try {
       const response = await axios.get(baseurl + '/scheduler', {
-        params: { limit: QUEUE_FETCH_LIMIT, order: 'desc' },
+        params: { limit: QUEUE_FETCH_LIMIT, order: 'active' },
       });
       const payload = response.data;
       // Tolerate the pre-pagination shape (a bare array) so a stale backend

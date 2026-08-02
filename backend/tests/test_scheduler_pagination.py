@@ -162,7 +162,9 @@ def test_limit_caps_the_rows_but_not_the_total(client, sched_db):
 def test_offset_pages_through_without_gaps_or_overlap(client, sched_db):
     seen = []
     for offset in range(0, TOTAL_ROWS, 10):
-        page = _get(client, f"?limit=10&offset={offset}")
+        # order=asc: the default is now "active first", which deliberately
+        # does not tile in index order.
+        page = _get(client, f"?limit=10&offset={offset}&order=asc")
         assert page["offset"] == offset
         seen.extend(row["index"] for row in page["data"])
     assert seen == list(range(TOTAL_ROWS)), "pages must tile the table in index order"
@@ -313,9 +315,9 @@ def test_config_type_and_is_ready_filters_still_work(client, sched_db):
 
 
 def test_proc_is_only_read_for_rows_on_the_page(client, sched_db, proc_calls):
-    """The two Processing rows sit at the end of the table; a first page that
-    stops short of them must not cost a /proc read."""
-    _get(client, "?limit=5")
+    """The two Processing rows sit at the end of the table in index order; a
+    first page that stops short of them must not cost a /proc read."""
+    _get(client, "?limit=5&order=asc")
     assert proc_calls == []
 
 
@@ -469,3 +471,43 @@ def test_order_desc_composes_with_offset(client):
     ).get_json()
     if page1["total"] >= 6:
         assert page1["data"][-1]["index"] > page2["data"][0]["index"]
+
+
+# ---------------------------------------------------------------------------
+# order=active - regression guard
+# ---------------------------------------------------------------------------
+
+
+def test_active_is_the_default_order(client, sched_db):
+    """Regression: the queue page briefly ordered by index descending, and the
+    running jobs vanished from it entirely.
+
+    On the live table Processing spanned index 395,171-506,764 while the newest
+    1,000 rows all started above 511,250 - the highest indices are freshly
+    *Completed* jobs, not active ones - so a newest-first page contained none of
+    the 21 running jobs. Running work must lead the default page.
+    """
+    default = _get(client, "?limit=all")
+    explicit = _get(client, "?limit=all&order=active")
+    assert [r["index"] for r in default["data"]] == [r["index"] for r in explicit["data"]]
+
+    statuses = [str(r["status"]).lower() for r in default["data"]]
+    processing = [i for i, s in enumerate(statuses) if s == "processing"]
+    assert processing, "fixture should contain Processing rows"
+    other = [i for i, s in enumerate(statuses) if s != "processing"]
+    assert max(processing) < min(other), "every Processing row must precede the rest"
+
+
+def test_active_order_survives_a_small_page(client, sched_db):
+    """The bug was only visible because the page was bounded: a tiny limit must
+    still surface the running jobs."""
+    body = _get(client, "?limit=1&order=active")
+    assert body["count"] == 1
+    assert str(body["data"][0]["status"]).lower() == "processing"
+
+
+def test_active_order_breaks_ties_by_index_ascending(client, sched_db):
+    """Within a status, longest-queued first - the order the scheduler works."""
+    body = _get(client, "?status=Ready&limit=all&order=active")
+    indices = [r["index"] for r in body["data"]]
+    assert indices == sorted(indices)

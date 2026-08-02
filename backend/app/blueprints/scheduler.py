@@ -64,23 +64,48 @@ def _parse_offset(raw):
     return value
 
 
+# Ordering that puts what is running now on top. Ordering by `index` is useless
+# for the queue view: the highest indices are freshly *Completed* jobs, while
+# the running ones sit wherever the scheduler's cursor has reached. Measured on
+# the live table, Processing spans index 395,171-506,764 while the newest 1,000
+# rows all start above 511,250 - so a newest-first page contained none of the
+# 21 running jobs.
+#
+# The ranking mirrors STATUS_RANK in frontend/src/components/statusColors.js;
+# keep the two in step. Within a status, lowest index first = longest queued
+# first, which is the order the scheduler will work through them.
+_ACTIVE_ORDER_SQL = (
+    "CASE LOWER(status)"
+    " WHEN 'processing' THEN 0"
+    " WHEN 'ready'      THEN 1"
+    " WHEN 'pending'    THEN 2"
+    " WHEN 'completed'  THEN 3"
+    " WHEN 'failed'     THEN 4"
+    " WHEN 'stashed'    THEN 5"
+    " WHEN 'rejected'   THEN 6"
+    " ELSE 7 END, \"index\" ASC"
+)
+
+
 def _parse_order(raw):
-    """Sort direction for the ``index`` column: 'asc' (default) or 'desc'.
+    """How to order the page.
 
-    Without this a caller wanting the newest rows has to learn ``total`` first
-    and then compute an offset, which costs an extra round trip on every poll.
-    The queue's interesting rows (anything still running) are at the high end,
-    so the UI asks for ``order=desc``.
+    - ``active`` (default): running jobs first, then the rest by status
+      priority. This is what the queue UI wants.
+    - ``asc`` / ``desc``: by ``index``, for callers paging the raw table.
 
-    Returns a literal SQL keyword, never caller-controlled text, so it is safe
-    to interpolate into the query.
+    Returns a literal SQL fragment chosen here, never caller-controlled text.
     """
     if raw is None or raw == '':
-        return 'ASC'
+        return _ACTIVE_ORDER_SQL
     value = str(raw).strip().lower()
-    if value not in ('asc', 'desc'):
-        raise _BadRequest(f"'order' must be 'asc' or 'desc', got {raw!r}")
-    return value.upper()
+    if value == 'active':
+        return _ACTIVE_ORDER_SQL
+    if value == 'asc':
+        return '"index" ASC'
+    if value == 'desc':
+        return '"index" DESC'
+    raise _BadRequest(f"'order' must be 'active', 'asc' or 'desc', got {raw!r}")
 
 
 def _parse_limit(raw):
@@ -249,7 +274,7 @@ def get_scheduler_data():
             query = (
                 'SELECT ' + ', '.join(_ROW_COLUMNS) +
                 ' FROM scheduler WHERE 1=1' + where +
-                ' ORDER BY "index" ' + order
+                ' ORDER BY ' + order
             )
             page_params = list(params)
             if limit is None:
