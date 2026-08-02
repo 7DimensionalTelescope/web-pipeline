@@ -1,8 +1,10 @@
-import React, { useEffect, useState,useRef, useMemo, useCallback } from "react";
+import React, { useEffect, useState, useRef, useMemo, useCallback, useDeferredValue } from "react";
 import { useReactTable, getCoreRowModel, getSortedRowModel, flexRender } from "@tanstack/react-table";
 import { format } from "date-fns";
 import axios from "axios";
 import { baseurl } from '../config';
+import Popup from './Popup';
+import { getProgressColor } from './statusColors';
 import "../styles/PipelineTable.css";
 import SettingsIcon from '@mui/icons-material/Settings';
 import DescriptionIcon from '@mui/icons-material/Description';
@@ -17,6 +19,29 @@ import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import SubdirectoryArrowRightIcon from '@mui/icons-material/SubdirectoryArrowRight';
 import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
+
+/**
+ * Props that make a non-button element behave like one.
+ *
+ * The warning/error/comment indicators and the masterframe badges are <span>s
+ * and <div>s with an onClick, so they had no role, were not in the tab order,
+ * and could not be activated from the keyboard at all. The stylesheet already
+ * defines :focus-visible rings for them.
+ */
+function asButton(onActivate, label) {
+  return {
+    role: 'button',
+    tabIndex: 0,
+    'aria-label': label,
+    onClick: onActivate,
+    onKeyDown: (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        onActivate();
+      }
+    },
+  };
+}
 
 /** Normalized filter key for matching API / grid / row data. */
 function normFilterKey(f) {
@@ -110,14 +135,311 @@ function computeFilterLayout(defs) {
   };
 }
 
+/**
+ * Parse an errors/warnings field - a JSON array string, an array, or a plain
+ * count - into { count, display }.
+ * With showFirstCode the label is the first entry's code (errors); otherwise it
+ * is just the count (warnings).
+ */
+function formatIssues(field, { showFirstCode = false } = {}) {
+  if (!field) return { count: 0, display: null };
+
+  let list = [];
+  try {
+    if (typeof field === 'string') {
+      list = JSON.parse(field);
+    } else if (Array.isArray(field)) {
+      list = field;
+    } else {
+      // If it's a number, treat it as count
+      const count = Number(field) || 0;
+      return { count, display: count > 0 ? String(count) : null };
+    }
+  } catch (e) {
+    // If parsing fails, try to treat as number
+    const count = Number(field) || 0;
+    return { count, display: count > 0 ? String(count) : null };
+  }
+
+  const count = list.length;
+  if (count === 0) return { count: 0, display: null };
+  if (!showFirstCode) return { count, display: count > 0 ? String(count) : null };
+
+  // Always show the first code
+  const first = list[0];
+  return { count, display: first?.code || first?.error_code || first?.message || 'Error' };
+}
+
+const formatErrors = (errorsField) => formatIssues(errorsField, { showFirstCode: true });
+const formatWarnings = (warningsField) => formatIssues(warningsField);
+
+/**
+ * A key derived from the row's own data, not from its position in the array.
+ * /pipeline-status and /masterframe-status both carry the database `id`
+ * (verified unique: 958/958 science rows and 12/12 masterframe rows for
+ * 2025-10-15); the object/unit/filter/night tuple is the fallback and is
+ * unique over the same sample. Position-based keys made React discard and
+ * rebuild every row whenever the order changed.
+ */
+function rowIdentity(item) {
+  if (item == null) return null;
+  if (item.id !== null && item.id !== undefined && item.id !== "") return `id${item.id}`;
+  const composite = [item.object, item.unit, item.filter, item.nightdate]
+    .filter((v) => v !== null && v !== undefined && v !== "")
+    .join("|");
+  return composite || null;
+}
+
+/**
+ * Normalise whatever the API returns into a row array, and do the per-row
+ * string work once per fetch instead of once per cell per render.
+ *
+ * /pipeline-status answers `null` for a night with no data, and the old code
+ * called .map() on it, threw, and left the previous date's rows on screen -
+ * which read as the page quietly showing you the nearest date that did have
+ * data. That normalisation is preserved here.
+ *
+ * `warnings`/`errors` arrive as JSON *strings*; parsing them per render (in
+ * the group summary, in the mini grid and again in every cell) was pure
+ * repeat work, so the counts and labels are computed here.
+ */
+function normaliseRows(raw, prefix) {
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
+  const seen = new Set();
+  return list.map((item, index) => {
+    const base = rowIdentity(item) || `${prefix}-row-${index}`;
+    let key = `${prefix}:${base}`;
+    let dup = 1;
+    while (seen.has(key)) {
+      key = `${prefix}:${base}~${dup}`; // never hand React a duplicate key
+      dup += 1;
+    }
+    seen.add(key);
+
+    const warnings = formatWarnings(item.warnings);
+    const errors = formatErrors(item.errors);
+    return {
+      ...item,
+      __key: key,
+      __warnCount: warnings.count,
+      __warnLabel: warnings.display,
+      __errCount: errors.count,
+      __errLabel: errors.display,
+    };
+  });
+}
+
+/** Ten fixed columns; the element is immutable, so one instance serves every group. */
+const MINI_TABLE_COLGROUP = (
+  <colgroup>
+    {Array.from({ length: 10 }, (_, i) => (
+      <col key={i} className="filter-mini-col" />
+    ))}
+  </colgroup>
+);
+
+/**
+ * One expanded (per-filter) row.
+ *
+ * Memoised on the row object plus the handlers, all of which are stable
+ * useCallbacks, so re-rendering the table for an unrelated reason (a search
+ * keystroke, opening a popup, expanding another object) does not touch it.
+ * The row objects themselves only change when a fetch replaces the data, so a
+ * skipped render cannot be showing stale values.
+ */
+const ScienceDetailRow = React.memo(function ScienceDetailRow({
+  row,
+  onContentClick,
+  onCommentClick,
+  onImageClick,
+  onRerun,
+}) {
+  const progress = row.progress || 0;
+  const status = row.status || 'Unknown';
+  const errors = row.__errCount;
+
+  return (
+    <tr className="pipeline-row expanded-row compact-row">
+      <td className="group-col"></td>
+      <td className="group-col"><SubdirectoryArrowRightIcon/></td>
+      <td className="group-col">
+        <div className="filter-cell-row">
+          <span>{row.filter}</span>
+          <div className="progress-bar-container">
+            <div
+              className="progress-bar-fill"
+              style={{
+                '--progress-width': `${progress}%`,
+                '--progress-color': getProgressColor(progress, errors)
+              }}
+            />
+            <span className="progress-bar-label">
+              {status.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase())}
+            </span>
+          </div>
+          <span></span>
+        </div>
+      </td>
+      <td className="group-col">
+        {row.__warnCount > 0 ? (
+          <span className="warning-indicator"
+            {...asButton(() => onContentClick(row, "log", false), "View warnings log")}>
+            <WarningIcon fontSize="small" className="warning-icon" />
+            <span className="warning-text">{row.__warnLabel}</span>
+          </span>
+        ) : null}
+      </td>
+      <td className="group-col">
+        {errors > 0 ? (
+          <span className="error-indicator"
+            {...asButton(() => onContentClick(row, "log", false), "View errors log")}>
+            <ErrorIcon fontSize="small" className="error-icon" />
+            <span className="error-text">{row.__errLabel}</span>
+          </span>
+        ) : null}
+      </td>
+      <td className="group-col">
+        {row.comments > 0 ? (
+          <span className="comment-indicator"
+            {...asButton(() => onCommentClick(row, false), "View comments")}>
+            <CommentIcon fontSize="small" className="comment-icon-blue" />
+            <span className="comment-text-bold">{row.comments}</span>
+          </span>
+        ) : null}
+      </td>
+      <td className="group-col">
+        <div className="action-buttons">
+          <button className="icon-btn" title="Config" onClick={() => onContentClick(row, "config", false)}>
+            <SettingsIcon fontSize="small" />
+          </button>
+          <button className="icon-btn" title="Log" onClick={() => onContentClick(row, "log", false)}>
+            <DescriptionIcon fontSize="small" />
+          </button>
+          <button className="icon-btn" title="Debug" onClick={() => onContentClick(row, "debug", false)}>
+            <BugReportIcon fontSize="small" />
+          </button>
+          <button className="icon-btn" title="Images" onClick={() => onImageClick(row, false)}>
+            <ImageIcon fontSize="small" />
+          </button>
+          <button className="icon-btn" title="Comments" onClick={() => onCommentClick(row, false)}>
+            <CommentIcon fontSize="small" />
+          </button>
+          <button className="icon-btn" title="Rerun" onClick={() => onRerun(row, false)}>
+            <RefreshIcon fontSize="small" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+/**
+ * One object: its summary row and, when open, its per-filter rows.
+ *
+ * Expanding an object used to re-render every group and every one of the ~45
+ * cells of every group's filter grid. `group` is a memoised, fully
+ * precomputed descriptor, so a click now re-renders exactly the group that
+ * opened and the one that closed.
+ */
+const ScienceGroupRow = React.memo(function ScienceGroupRow({
+  group,
+  isExpanded,
+  onToggle,
+  onContentClick,
+  onCommentClick,
+  onImageClick,
+  onRerun,
+}) {
+  return (
+    <>
+      <tr className={`pipeline-row group-row${isExpanded ? ' expanded' : ''}`}
+          onClick={() => onToggle(group.object)}>
+        <td className="group-col">{group.dateLabel}</td>
+        <td className="group-col">{group.object}</td>
+        <td className="group-col">
+          <table className="filter-mini-table">
+            {MINI_TABLE_COLGROUP}
+            <tbody>
+              {group.grid.map((gridRow, rowIdx) => (
+                <tr key={rowIdx}>
+                  {gridRow.map((cell) =>
+                    cell.pad ? (
+                      <td key={cell.key} className="filter-absent filter-mini-table-pad" />
+                    ) : (
+                      <td
+                        key={cell.key}
+                        colSpan={cell.colSpan}
+                        className={cell.present ? "filter-present" : "filter-absent"}
+                        style={{ "--filter-bg-color": cell.color }}
+                      >
+                        <div className="filter-cell-content">{cell.filter}</div>
+                      </td>
+                    )
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </td>
+        <td className="group-col">
+          {group.warnings > 0 && (
+            <span className="warning-indicator">
+              <WarningIcon fontSize="small" className="warning-icon" />
+              <span className="warning-text">{group.warnings}</span>
+            </span>
+          )}
+        </td>
+        <td className="group-col">
+          {group.errors > 0 && (
+            <span className="error-indicator">
+              <ErrorIcon fontSize="small" className="error-icon" />
+              <span className="error-text">{group.errors}</span>
+            </span>
+          )}
+        </td>
+        <td className="group-col">
+          {group.comments > 0 && (
+            <span className="comment-indicator">
+              <CommentIcon fontSize="small" className="comment-icon-blue" />
+              <span className="comment-text-bold">{group.comments}</span>
+            </span>
+          )}
+        </td>
+        <td></td>
+        <td className="group-col">
+          <button
+            className="expand-btn"
+            onClick={e => { e.stopPropagation(); onToggle(group.object); }}
+          >
+            {isExpanded ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
+          </button>
+        </td>
+      </tr>
+      {isExpanded && group.rows.map(row => (
+        <ScienceDetailRow
+          key={row.__key}
+          row={row}
+          onContentClick={onContentClick}
+          onCommentClick={onCommentClick}
+          onImageClick={onImageClick}
+          onRerun={onRerun}
+        />
+      ))}
+    </>
+  );
+});
+
 const PipelineTable = ({ initialDate }) => {
-  const popupRef = useRef(null);
   const [pipelineData, setPipelineData] = useState([]); // Science images data
   const [masterframeData, setMasterframeData] = useState([]); // Masterframe images data
   const [error, setError] = useState(null);
   const [masterframeSorting, setMasterframeSorting] = useState([{ id: "unit", desc: false }]);
   const [popupContent, setPopupContent] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
+  // The box itself updates on every keystroke; re-filtering, regrouping and
+  // rebuilding the tables happens at React's deferred priority so typing is
+  // never blocked by it.
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [selectedDate, setSelectedDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [newComment, setNewComment] = useState("");
   const [commentAuthor, setCommentAuthor] = useState("");
@@ -167,25 +489,13 @@ const PipelineTable = ({ initialDate }) => {
   // response land last and overwrite the date you actually asked for.
   const activeDateRef = useRef(selectedDate);
 
-  // Normalise whatever the API returns into a row array. /pipeline-status
-  // answers `null` for a night with no data, and the old code called .map() on
-  // it, threw, and left the previous date's rows on screen - which read as the
-  // page quietly showing you the nearest date that did have data.
-  const toRows = (raw, prefix) => {
-    const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
-    return list.map((item, index) => ({
-      ...item,
-      id: item.id || `${prefix}-row-${index}`,
-    }));
-  };
-
   // Fetch science images data
   const fetchPipelineData = useCallback(async (date, showSpinner = false) => {
     if (showSpinner) setShowLoading(true);
     try {
       const response = await axios.get(baseurl + `/pipeline-status?date=${encodeURIComponent(date)}`);
       if (activeDateRef.current !== date) return; // superseded by a newer date
-      setPipelineData(toRows(response.data, "science"));
+      setPipelineData(normaliseRows(response.data, "science"));
       setError(null);
     } catch (err) {
       console.error("Error fetching pipeline data:", err);
@@ -203,7 +513,7 @@ const PipelineTable = ({ initialDate }) => {
     try {
       const response = await axios.get(baseurl + `/masterframe-status?date=${encodeURIComponent(date)}`);
       if (activeDateRef.current !== date) return;
-      setMasterframeData(toRows(response.data, "masterframe"));
+      setMasterframeData(normaliseRows(response.data, "masterframe"));
       setError(null);
     } catch (err) {
       console.error("Error fetching masterframe data:", err);
@@ -215,29 +525,7 @@ const PipelineTable = ({ initialDate }) => {
     }
   }, []);
 
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (popupRef.current && !popupRef.current.contains(e.target)) {
-        setPopupContent(null);
-      }
-    };
-
-    if (popupContent) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-    };
-  }, [popupContent]);
-
-  useEffect(() => {
-    const handleEscKey = (event) => {
-      if (event.key === 'Escape' && popupContent) setPopupContent(null);
-    };
-    document.addEventListener('keydown', handleEscKey);
-    return () => document.removeEventListener('keydown', handleEscKey);
-  }, [popupContent]);
+  const closePopup = useCallback(() => setPopupContent(null), []);
 
   const refreshData = useCallback(() => {
     activeDateRef.current = selectedDate;
@@ -274,20 +562,16 @@ const PipelineTable = ({ initialDate }) => {
   }, []);
 
   const filteredPipelineData = useMemo(() => {
-    let filtered = pipelineData;
-    if (searchTerm) {
-      filtered = filtered.filter(item => item.object?.toLowerCase().includes(searchTerm.toLowerCase()));
-    }
-    return filtered;
-  }, [pipelineData, searchTerm]);
+    if (!deferredSearchTerm) return pipelineData;
+    const needle = deferredSearchTerm.toLowerCase();
+    return pipelineData.filter(item => item.object?.toLowerCase().includes(needle));
+  }, [pipelineData, deferredSearchTerm]);
 
   const filteredMasterframeData = useMemo(() => {
-    let filtered = masterframeData;
-    if (searchTerm) {
-      filtered = filtered.filter(item => item.object?.toLowerCase().includes(searchTerm.toLowerCase()));
-    }
-    return filtered;
-  }, [masterframeData, searchTerm]);
+    if (!deferredSearchTerm) return masterframeData;
+    const needle = deferredSearchTerm.toLowerCase();
+    return masterframeData.filter(item => item.object?.toLowerCase().includes(needle));
+  }, [masterframeData, deferredSearchTerm]);
 
   // Group pipeline data by object
   const groupedPipelineData = useMemo(() => {
@@ -550,35 +834,36 @@ const PipelineTable = ({ initialDate }) => {
         },
       },
       {
+        // Counts are parsed once per fetch (see normaliseRows) rather than
+        // re-parsing the JSON string in every cell on every render; sorting
+        // now compares the counts instead of the raw JSON text.
         header: <WarningIcon fontSize="small" />,
-        accessorKey: "warnings",
-        cell: ({ getValue, row }) => {
-          const warningsInfo = formatWarnings(getValue());
-          return warningsInfo.count > 0 ? (
+        id: "warnings",
+        accessorFn: (row) => row.__warnCount,
+        cell: ({ row }) =>
+          row.original.__warnCount > 0 ? (
             <span className="warning-indicator"
-              onClick={() => handleContentClick(row.original, "log", true)}
+              {...asButton(() => handleContentClick(row.original, "log", true), "View warnings log")}
             >
               <WarningIcon fontSize="small" className="warning-icon" />
-              <span className="warning-text">{warningsInfo.display}</span>
+              <span className="warning-text">{row.original.__warnLabel}</span>
             </span>
-          ) : null;
-        },
+          ) : null,
         enableSorting: true,
       },
       {
         header: <ErrorIcon fontSize="small" />,
-        accessorKey: "errors",
-        cell: ({ getValue, row }) => {
-          const errorsInfo = formatErrors(getValue());
-          return errorsInfo.count > 0 ? (
+        id: "errors",
+        accessorFn: (row) => row.__errCount,
+        cell: ({ row }) =>
+          row.original.__errCount > 0 ? (
             <span className="error-indicator"
-              onClick={() => handleContentClick(row.original, "log", true)}
+              {...asButton(() => handleContentClick(row.original, "log", true), "View errors log")}
             >
               <ErrorIcon fontSize="small" className="error-icon" />
-              <span className="error-text">{errorsInfo.display}</span>
+              <span className="error-text">{row.original.__errLabel}</span>
             </span>
-          ) : null;
-        },
+          ) : null,
         enableSorting: true,
       },
       {
@@ -588,7 +873,7 @@ const PipelineTable = ({ initialDate }) => {
           const value = getValue() || 0;
           return value > 0 ? (
             <span className="comment-indicator"
-              onClick={() => handleCommentClick(row.original, true)}
+              {...asButton(() => handleCommentClick(row.original, true), "View comments")}
             >
               <CommentIcon fontSize="small" className="comment-icon-blue" />
               <span className="comment-text-bold">{value}</span>
@@ -631,98 +916,70 @@ const PipelineTable = ({ initialDate }) => {
   // Only one expanded object at a time (accordion)
   const [expandedObject, setExpandedObject] = useState(null);
 
-  // Utility to parse errors and format display text
-  function formatErrors(errorsField) {
-    if (!errorsField) return { count: 0, display: null };
-    
-    let errorsArray = [];
-    try {
-      // Parse the errors string (which is a JSON array string)
-      if (typeof errorsField === 'string') {
-        errorsArray = JSON.parse(errorsField);
-      } else if (Array.isArray(errorsField)) {
-        errorsArray = errorsField;
-      } else {
-        // If it's a number, treat it as count
-        const count = Number(errorsField) || 0;
-        return { count, display: count > 0 ? String(count) : null };
-      }
-    } catch (e) {
-      // If parsing fails, try to treat as number
-      const count = Number(errorsField) || 0;
-      return { count, display: count > 0 ? String(count) : null };
-    }
-
-    const count = errorsArray.length;
-    if (count === 0) {
-      return { count: 0, display: null };
-    } else {
-      // Always show the first code
-      const error = errorsArray[0];
-      const code = error?.code || error?.error_code || error?.message || 'Error';
-      return { count, display: code };
-    }
-  }
-
-  // Utility to parse warnings and get count
-  function formatWarnings(warningsField) {
-    if (!warningsField) return { count: 0, display: null };
-    
-    let warningsArray = [];
-    try {
-      // Parse the warnings string (which is a JSON array string)
-      if (typeof warningsField === 'string') {
-        warningsArray = JSON.parse(warningsField);
-      } else if (Array.isArray(warningsField)) {
-        warningsArray = warningsField;
-      } else {
-        // If it's a number, treat it as count
-        const count = Number(warningsField) || 0;
-        return { count, display: count > 0 ? String(count) : null };
-      }
-    } catch (e) {
-      // If parsing fails, try to treat as number
-      const count = Number(warningsField) || 0;
-      return { count, display: count > 0 ? String(count) : null };
-    }
-
-    const count = warningsArray.length;
-    return { count, display: count > 0 ? String(count) : null };
-  }
-
-  // Utility for progress color
-  function getProgressColor(progress, errors) {
-    if (errors && errors > 0) return "#FF0000"; // red for error
-    if (progress === 0) return "#fffbe6"; // very pale yellow for 0
-    if (progress > 0 && progress < 100) return "#FFA500"; // orange for in progress
-    if (progress === 100) return "#28A745"; // green for complete
-    return "#fffbe6";
-  }
-
-  // Prepare grouped data for rendering, with sums
+  /**
+   * Everything each object's row needs, precomputed.
+   *
+   * The mini filter grid used to do `group.filters.some(...)` and
+   * `group.rows.find(...)` for each of its ~45 cells, on every render - i.e.
+   * cells x rows-in-group string comparisons per object, repeated whenever
+   * anything on the page changed. It is now a Map lookup, done once here, and
+   * the expanded rows are sorted here too instead of inside JSX.
+   */
   const scienceGroupRows = useMemo(() => {
+    const { miniGrid, orderIndex } = filterLayout;
+    const lastGridRow = miniGrid.length - 1;
+
     return Object.entries(groupedPipelineData).map(([object, rows]) => {
-      const filters = sortFilters(rows.map((r) => r.filter), filterLayout.orderIndex);
-      const warnings = rows.reduce((sum, r) => {
-        const warningsInfo = formatWarnings(r.warnings);
-        return sum + warningsInfo.count;
-      }, 0);
-      // Count the number of rows that have errors, not the sum of error counts
-      const errors = rows.filter(r => {
-        const errorsInfo = formatErrors(r.errors);
-        return errorsInfo.count > 0;
-      }).length;
-      const comments = rows.reduce((sum, r) => sum + (r.comments || 0), 0);
+      const byFilterKey = new Map();
+      let warnings = 0;
+      let errors = 0; // number of rows carrying errors, not the sum of counts
+      let comments = 0;
+      rows.forEach((r) => {
+        const key = normFilterKey(r.filter);
+        if (!byFilterKey.has(key)) byFilterKey.set(key, r);
+        warnings += r.__warnCount;
+        if (r.__errCount > 0) errors += 1;
+        comments += r.comments || 0;
+      });
+
+      const grid = miniGrid.map((gridRow, rowIdx) => {
+        const colSpan = rowIdx === lastGridRow ? 2 : 1;
+        return gridRow.map((filter, cellIdx) => {
+          if (filter == null) {
+            return { key: `pad-${rowIdx}-${cellIdx}`, pad: true };
+          }
+          const dataRow = byFilterKey.get(normFilterKey(filter));
+          const present = dataRow !== undefined;
+          return {
+            key: filter,
+            filter,
+            present,
+            colSpan,
+            color: present
+              ? getProgressColor(dataRow.progress ?? 0, dataRow.__errCount)
+              : undefined,
+          };
+        });
+      });
+
+      const firstRow = rows[0];
       return {
         object,
-        filters,
+        dateLabel: firstRow?.nightdate ? format(new Date(firstRow.nightdate), "yyyy-MM-dd") : "N/A",
         warnings,
         errors,
         comments,
-        rows,
+        grid,
+        rows: [...rows].sort((a, b) =>
+          compareFiltersByObservationOrder(a.filter, b.filter, orderIndex)
+        ),
       };
     });
-  }, [groupedPipelineData, filterLayout.orderIndex]);
+  }, [groupedPipelineData, filterLayout]);
+
+  const toggleExpandedObject = useCallback((object) => {
+    setExpandedObject((prev) => (prev === object ? null : object));
+  }, []);
 
   const masterframeTable = useReactTable({
     data: filteredMasterframeData,
@@ -731,6 +988,9 @@ const PipelineTable = ({ initialDate }) => {
     getSortedRowModel: getSortedRowModel(),
     onSortingChange: setMasterframeSorting,
     state: { sorting: masterframeSorting },
+    // Without this react-table keys rows by their position, so sorting the
+    // table tore down and rebuilt every row instead of reordering them.
+    getRowId: (row, index) => row.__key || `masterframe-row-${index}`,
   });
 
   return (
@@ -852,299 +1112,77 @@ const PipelineTable = ({ initialDate }) => {
               </thead>
               <tbody>
                 {scienceGroupRows.map(group => (
-                  <React.Fragment key={group.object}>
-                    <tr className={`pipeline-row group-row${expandedObject === group.object ? ' expanded' : ''}`}
-                        onClick={() => setExpandedObject(expandedObject === group.object ? null : group.object)}>
-                      <td className="group-col">{group.rows[0]?.nightdate ? format(new Date(group.rows[0].nightdate), "yyyy-MM-dd") : "N/A"}</td>
-                      <td className="group-col">{group.object}</td>
-                      <td className="group-col">
-                        <table className="filter-mini-table">
-                          <colgroup>
-                            {Array.from({ length: 10 }, (_, i) => (
-                              <col key={i} className="filter-mini-col" />
-                            ))}
-                          </colgroup>
-                          <tbody>
-                            {filterLayout.miniGrid.map((row, rowIdx) => {
-                              const isBroadRow = rowIdx === filterLayout.miniGrid.length - 1;
-                              return (
-                                <tr key={rowIdx}>
-                                  {row.map((filter, cellIdx) => {
-                                    if (filter == null) {
-                                      return (
-                                        <td
-                                          key={`pad-${rowIdx}-${cellIdx}`}
-                                          className="filter-absent filter-mini-table-pad"
-                                        />
-                                      );
-                                    }
-                                    const key = normFilterKey(filter);
-                                    const hasFilter = group.filters.some((f) => normFilterKey(f) === key);
-                                    const dataRow = group.rows.find((r) => normFilterKey(r.filter) === key);
-                                    const progress = hasFilter ? (dataRow?.progress ?? 0) : 0;
-                                    const errorsInfo = hasFilter ? formatErrors(dataRow?.errors) : { count: 0 };
-                                    const errors = errorsInfo.count;
-                                    return (
-                                      <td
-                                        key={filter}
-                                        colSpan={isBroadRow ? 2 : 1}
-                                        className={hasFilter ? "filter-present" : "filter-absent"}
-                                        style={{
-                                          "--filter-bg-color": hasFilter ? getProgressColor(progress, errors) : undefined,
-                                        }}
-                                      >
-                                        <div className="filter-cell-content">{filter}</div>
-                                      </td>
-                                    );
-                                  })}
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </td>
-                      <td className="group-col">
-                        {group.warnings > 0 && (
-                          <span className="warning-indicator">
-                            <WarningIcon fontSize="small" className="warning-icon" />
-                            <span className="warning-text">{group.warnings}</span>
-                          </span>
-                        )}
-                      </td>
-                      <td className="group-col">
-                        {group.errors > 0 && (
-                          <span className="error-indicator">
-                            <ErrorIcon fontSize="small" className="error-icon" />
-                            <span className="error-text">{group.errors}</span>
-                          </span>
-                        )}
-                      </td>
-                      <td className="group-col">
-                        {group.comments > 0 && (
-                          <span className="comment-indicator">
-                            <CommentIcon fontSize="small" className="comment-icon-blue" />
-                            <span className="comment-text-bold">{group.comments}</span>
-                          </span>
-                        )}
-                      </td>
-                      <td></td>
-                      <td className="group-col">
-                        {expandedObject === group.object ? null : (
-                          <button className="expand-btn" onClick={e => { e.stopPropagation(); setExpandedObject(expandedObject === group.object ? null : group.object); }}>
-                            <KeyboardArrowDownIcon />
-                          </button>
-                        )}
-                        {expandedObject === group.object && (
-                          <button className="expand-btn" onClick={e => { e.stopPropagation(); setExpandedObject(null); }}>
-                            <KeyboardArrowUpIcon />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                    {expandedObject === group.object && [...group.rows].sort((a, b) => compareFiltersByObservationOrder(a.filter, b.filter, filterLayout.orderIndex)).map(row => {
-                      // Get progress and status from pipelineData row
-                      const progress = row.progress || 0;
-                      const status = row.status || 'Unknown';
-                      const errorsInfo = formatErrors(row.errors);
-                      const errors = errorsInfo.count;
-                      
-                      return (
-                      <tr key={row.id} className="pipeline-row expanded-row compact-row">
-                        <td className="group-col"></td>
-                        <td className="group-col"><SubdirectoryArrowRightIcon/></td>
-                        <td className="group-col">
-                          <div className="filter-cell-row">
-                            <span>{row.filter}</span>
-                            <div className="progress-bar-container">
-                              <div 
-                                className="progress-bar-fill"
-                                style={{
-                                  '--progress-width': `${progress}%`,
-                                  '--progress-color': getProgressColor(progress, errors)
-                                }}
-                              />
-                              <span className="progress-bar-label">
-                                {status.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase())}
-                              </span>
-                            </div>
-                            <span></span>
-                          </div>
-                        </td>
-                        <td className="group-col">
-                          {(() => {
-                            const warningsInfo = formatWarnings(row.warnings);
-                            return warningsInfo.count > 0 ? (
-                              <span className="warning-indicator"
-                                onClick={() => handleContentClick(row, "log", false)}>
-                                <WarningIcon fontSize="small" className="warning-icon" />
-                                <span className="warning-text">{warningsInfo.display}</span>
-                              </span>
-                            ) : null;
-                          })()}
-                        </td>
-                        <td className="group-col">
-                          {errors > 0 ? (
-                            <span className="error-indicator"
-                              onClick={() => handleContentClick(row, "log", false)}>
-                              <ErrorIcon fontSize="small" className="error-icon" />
-                              <span className="error-text">{errorsInfo.display}</span>
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="group-col">
-                          {row.comments > 0 ? (
-                            <span className="comment-indicator"
-                              onClick={() => handleCommentClick(row, false)}>
-                              <CommentIcon fontSize="small" className="comment-icon-blue" />
-                              <span className="comment-text-bold">{row.comments}</span>
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="group-col">
-                          <div className="action-buttons">
-                            <button className="icon-btn" title="Config" onClick={() => handleContentClick(row, "config", false)}>
-                              <SettingsIcon fontSize="small" />
-                            </button>
-                            <button className="icon-btn" title="Log" onClick={() => handleContentClick(row, "log", false)}>
-                              <DescriptionIcon fontSize="small" />
-                            </button>
-                            <button className="icon-btn" title="Debug" onClick={() => handleContentClick(row, "debug", false)}>
-                              <BugReportIcon fontSize="small" />
-                            </button>
-                            <button className="icon-btn" title="Images" onClick={() => handleImageClick(row, false)}>
-                              <ImageIcon fontSize="small" />
-                            </button>
-                            <button className="icon-btn" title="Comments" onClick={() => handleCommentClick(row, false)}>
-                              <CommentIcon fontSize="small" />
-                            </button>
-                            <button className="icon-btn" title="Rerun" onClick={() => handleRerun(row, false)}>
-                              <RefreshIcon fontSize="small" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      );
-                    })}
-                  </React.Fragment>
+                  <ScienceGroupRow
+                    key={group.object}
+                    group={group}
+                    isExpanded={expandedObject === group.object}
+                    onToggle={toggleExpandedObject}
+                    onContentClick={handleContentClick}
+                    onCommentClick={handleCommentClick}
+                    onImageClick={handleImageClick}
+                    onRerun={handleRerun}
+                  />
                 ))}
               </tbody>
             </table>
           </div>
         </>
       )}
-      {popupContent && (
-        <div className="popup-overlay">
-          <div className="popup" ref={popupRef}>
-            <div className="popup-header">
-              <button className="close-popup" onClick={() => setPopupContent(null)}>
-                ✕
-              </button>
-            </div>
-            <div className="popup-content">
-              {popupContent.type === 'images' ? (
-                <div>
-                  <h3>Images</h3>
-                  <div className="image-gallery">
-                    {Array.isArray(popupContent.content) && popupContent.content.length > 0 ? (
-                      popupContent.content.map((imageName, index) => (
-                        <div key={index} className="image-item">
-                          <h4>{popupContent.names[index]}</h4>
-                          <img
-                            src={baseurl+`/image?filename=${encodeURIComponent(imageName)}`}
-                            alt={popupContent.names[index]}
-                            width="200"
-                            height="200"
-                            onClick={() => handleSingleImageClick(imageName)}
-                          />
-                        </div>
-                      ))
-                    ) : (
-                      <p className="no-images">No image found</p>
-                    )}
-                  </div>
-                </div>
-              ) : popupContent.type === 'comments' ? (
-                <>
-                  <h3 className="comments-title">Comments</h3>
-                  <div className="comments-container">
-                    {popupContent.content.length > 0 ? (
-                      <div className="comments-list">
-                        {popupContent.content.map((comment, index) => (
-                          <div key={index} className="comment-card">
-                            <div className="comment-header">
-                              <span className="comment-author">{comment.author}</span>
-                              <span className="comment-datetime">
-                                {format(new Date(comment.datetime), "yyyy-MM-dd HH:mm:ss")}
-                              </span>
-                            </div>
-                            <p className="comment-text">{comment.text}</p>
-                          </div>
-                        ))}
+      <Popup
+        content={popupContent}
+        onClose={closePopup}
+        onImageClick={handleSingleImageClick}
+      >
+        {/* Comments are specific to this table (they carry their own form
+            state), so they are passed as children instead of being folded
+            into the shared payload renderer. */}
+        {popupContent?.type === 'comments' ? (
+          <>
+            <h3 className="comments-title">Comments</h3>
+            <div className="comments-container">
+              {popupContent.content.length > 0 ? (
+                <div className="comments-list">
+                  {popupContent.content.map((comment, index) => (
+                    <div key={index} className="comment-card">
+                      <div className="comment-header">
+                        <span className="comment-author">{comment.author}</span>
+                        <span className="comment-datetime">
+                          {format(new Date(comment.datetime), "yyyy-MM-dd HH:mm:ss")}
+                        </span>
                       </div>
-                    ) : (
-                      <p className="no-comments">No comments yet</p>
-                    )}
-                    <div className="add-comment-section">
-                      <input
-                        type="text"
-                        value={commentAuthor}
-                        onChange={(e) => setCommentAuthor(e.target.value)}
-                        placeholder="Your name"
-                        className="author-input"
-                      />
-                      <textarea
-                        value={newComment}
-                        onChange={(e) => setNewComment(e.target.value)}
-                        placeholder="Add a comment..."
-                        className="comment-input"
-                      />
-                      <button
-                        onClick={() => handleAddComment(popupContent.rowData)}
-                        className="add-comment-btn"
-                        disabled={!commentAuthor.trim() || !newComment.trim()}
-                      >
-                        Post Comment
-                      </button>
+                      <p className="comment-text">{comment.text}</p>
                     </div>
-                  </div>
-                </>
-              ) : typeof popupContent === 'string' ? (
-                <pre className="log-content">
-                  {popupContent.split('\n').map((line, index) => {
-                    if (line.includes('[ERROR]')){
-                      return (
-                        <span key={index} className="error-line">
-                          {line}
-                          {index < popupContent.split('\n').length - 1 && '\n'}
-                        </span>
-                      );
-                    } else if (line.includes('[WARNING]')) {
-                      return (
-                        <span key={index} className="warning-line">
-                          {line}
-                          {index < popupContent.split('\n').length - 1 && '\n'}
-                        </span>
-                      );
-                    }
-                    else {
-                      return (
-                        <span key={index}>
-                          {line}
-                          {index < popupContent.split('\n').length - 1 && '\n'}
-                        </span>
-                      );
-                    }
-                  })}
-                </pre>
-              ) : popupContent.type === 'error' ? (
-                <pre className="log-content">{popupContent.content || 'Error loading content'}</pre>
+                  ))}
+                </div>
               ) : (
-                <pre className="log-content">{popupContent}</pre>
+                <p className="no-comments">No comments yet</p>
               )}
+              <div className="add-comment-section">
+                <input
+                  type="text"
+                  value={commentAuthor}
+                  onChange={(e) => setCommentAuthor(e.target.value)}
+                  placeholder="Your name"
+                  className="author-input"
+                />
+                <textarea
+                  value={newComment}
+                  onChange={(e) => setNewComment(e.target.value)}
+                  placeholder="Add a comment..."
+                  className="comment-input"
+                />
+                <button
+                  onClick={() => handleAddComment(popupContent.rowData)}
+                  className="add-comment-btn"
+                  disabled={!commentAuthor.trim() || !newComment.trim()}
+                >
+                  Post Comment
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        ) : null}
+      </Popup>
     </div>
   );
 };

@@ -11,6 +11,10 @@ import { TimeScale } from 'chart.js';
 import 'chartjs-adapter-date-fns';
 import annotationPlugin from 'chartjs-plugin-annotation';
 import { TABLEAU_20 } from '../utils/Plotting';
+// Single source of truth for status colours. The copy that used to live in this
+// file was missing the "ready" and "stashed" cases, so those two statuses
+// rendered gray here while the Queue tab showed them teal and purple.
+import { getStatusColor } from './statusColors';
 
 ChartJS.register(
   LineElement,
@@ -27,6 +31,299 @@ ChartJS.register(
   annotationPlugin
 );
 
+// ---------------------------------------------------------------------------
+// Shared Chart.js configuration for the Bias / Dark / Flat trend plots.
+// These three charts differ only in title, y-axis, annotations and tooltip
+// text, so everything else lives here once, at module scope, where the object
+// identities stay stable across renders.
+// ---------------------------------------------------------------------------
+
+const CHART_LEGEND = {
+  position: 'top',
+  labels: {
+    sort: (a, b) => a.text.localeCompare(b.text)
+  }
+};
+
+// The x axis deliberately leaves `unit` unset: with years of nightly data the
+// time scale picks day/month/year to suit the width it actually gets, and
+// autoSkip + maxTicksLimit keep the labels readable on a narrow viewport.
+const CHART_X_SCALE = {
+  type: 'time',
+  time: {
+    displayFormats: { day: 'MM-dd', month: 'yyyy-MM', year: 'yyyy' }
+  },
+  title: { display: true, text: 'Observation Date (UTC)' },
+  ticks: {
+    autoSkip: true,
+    autoSkipPadding: 12,
+    maxTicksLimit: 12,
+    maxRotation: 45,
+    minRotation: 0,
+  },
+};
+
+const EMPTY_SUMMARY = { total: 0, byRun: {}, byGroup: {}, byStatus: {} };
+
+// Fallback for a backend that predates the /api/scheduler aggregates: count the
+// rows we were given. Note `config_type`, not `type` - the older code read
+// `item.type`, a field this API has never returned, so the "Group" box showed
+// everything as "Unknown".
+function summariseRows(rows) {
+  const tally = (get) =>
+    rows.reduce((acc, item) => {
+      const k = get(item) || 'Unknown';
+      acc[k] = (acc[k] || 0) + 1;
+      return acc;
+    }, {});
+  return {
+    total: rows.length,
+    byRun: tally((i) => i.input_type),
+    byGroup: tally((i) => i.config_type),
+    byStatus: tally((i) => i.status),
+  };
+}
+
+function formatYTick(value) {
+  if (value % 1 === 0) {
+    return value;
+  }
+  return parseFloat(value.toFixed(10)).toString();
+}
+
+// Tooltip callbacks for all plots copied exactly from _overview.js
+function tooltipTitleCallback(context) {
+  let date = context[0].parsed.x;
+  if (typeof date === 'number') {
+    date = new Date(date);
+  }
+  if (date instanceof Date && !isNaN(date)) {
+    return date.toISOString().slice(0, 10);
+  }
+  if (typeof date === 'string') {
+    return date.slice(0, 10);
+  }
+  return date;
+}
+
+function biasTooltipLabel(context) {
+  const y = context.parsed.y;
+  const std = context.raw.std;
+  const label = context.dataset.label || '';
+  if (std !== undefined) {
+    return `${label}: ${y.toFixed(1)} ± ${std.toFixed(1)}`;
+  }
+  return `${label}: ${y.toFixed(1)}`;
+}
+
+function darkTooltipLabel(context) {
+  const y = context.parsed.y;
+  const label = context.dataset.label || '';
+  return `${label}: ${y.toFixed(2)}`;
+}
+
+function flatTooltipLabel(context) {
+  const y = context.parsed.y;
+  const filter = context.raw.filter;
+  const label = context.dataset.label || '';
+  return `${label} (${filter}): ${y.toFixed(2)}`;
+}
+
+// Dark highlights its 2.15 cutoff on the axis itself as well as via annotation.
+const DARK_Y_GRID = {
+  color: function(context) {
+    if (context.tick.value === 2.15) {
+      return 'red';
+    }
+    return 'rgba(0, 0, 0, 0.1)';
+  }
+};
+
+function darkYTick(value) {
+  if (value === 2.15) {
+    return 'Cutoff: 2.15';
+  }
+  return formatYTick(value);
+}
+
+const MS_PER_DAY = 86400000;
+
+// ---------------------------------------------------------------------------
+// Data transforms. Module scope, so their identity is stable and the useMemos
+// below can list honest dependencies instead of suppressing exhaustive-deps.
+//
+// Scale note: the flat query alone returns ~32k rows (7.5 MB) and bias ~7.4k.
+// Each row's `nightdate` is now parsed exactly once, up front. The old version
+// allocated two Date objects per sort comparison (~O(n log n) Dates) and then
+// called toISOString() once per row purely to build a de-duplication key.
+// ---------------------------------------------------------------------------
+function getPlotChartData(plotData, plotType, selectedUnits) {
+  if (!plotData || !Array.isArray(plotData)) return null;
+
+  // Group the selected units' rows, parsing each date once. Rows for
+  // deselected units are skipped here rather than grouped and then dropped.
+  const unitData = {};
+  for (let i = 0; i < plotData.length; i++) {
+    const entry = plotData[i];
+    const unit = entry.unit || '';
+    if (!unit || !selectedUnits[unit] || !entry.nightdate) continue;
+    const ts = Date.parse(entry.nightdate);
+    if (Number.isNaN(ts)) continue;
+    let bucket = unitData[unit];
+    if (!bucket) bucket = unitData[unit] = [];
+    bucket.push({ entry, ts });
+  }
+
+  // Colour index follows the sorted list of *selected* units, as before.
+  const selectedUnitsList = Object.keys(unitData).sort();
+
+  const datasets = selectedUnitsList.map((unit, idx) => {
+    const color = TABLEAU_20[idx % TABLEAU_20.length];
+    // These are freshly built wrapper arrays, so sorting them cannot disturb
+    // the rows held in state.
+    const rows = unitData[unit];
+    rows.sort((a, b) => a.ts - b.ts);
+
+    // Deduplicate by date (and by filter for flat), then build the points and
+    // their marker styles in the same pass. The day key is the UTC day index,
+    // which is what toISOString().slice(0, 10) was being used for.
+    const seenKeys = new Set();
+    const data = [];
+    const pointStyle = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const { entry, ts } = rows[i];
+      const dayIndex = Math.floor(ts / MS_PER_DAY);
+      const key = plotType === 'flat' ? `${dayIndex}|${entry.filter || ''}` : dayIndex;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      let y, std;
+      if (plotType === 'dark') {
+        y = entry.uniform || 0;
+        std = 0; // uniform has no error bars
+      } else if (plotType === 'flat') {
+        y = entry.sigmean || 0;
+        std = 0; // sigmean has no error bars
+      } else { // bias
+        y = entry.clipmed || 0;
+        std = entry.clipstd || 0;
+      }
+
+      data.push({
+        x: ts, // Use timestamp for time scale
+        y,
+        yMin: y - std,
+        yMax: y + std,
+        std,
+        filter: entry.filter || '',
+        sanity: entry.sanity,
+      });
+      pointStyle.push(entry.sanity === false ? 'crossRot' : 'circle');
+    }
+
+    return {
+      label: unit,
+      data,
+      borderColor: color,
+      backgroundColor: color,
+      errorBarColor: color,
+      errorBarWhiskerColor: color,
+      errorBarWhiskerSize: 3,
+      type: plotType === 'dark' || plotType === 'flat' ? 'scatter' : 'lineWithErrorBars',
+      showLine: false,
+      pointRadius: 3,
+      pointHoverRadius: 6,
+      pointBackgroundColor: color,
+      pointBorderColor: color,
+      pointStyle,
+    };
+  });
+  return { datasets };
+}
+
+// Year change annotations function copied exactly from _overview.js
+function getYearChangeAnnotations(plotData, plotType = null) {
+  if (!plotData || !Array.isArray(plotData)) return {};
+
+  // Collect the distinct UTC years directly. This used to build a full array of
+  // date strings first, one toISOString() call per row.
+  const yearSet = new Set();
+  for (let i = 0; i < plotData.length; i++) {
+    const nightdate = plotData[i].nightdate;
+    if (!nightdate) continue;
+    const ts = Date.parse(nightdate);
+    if (Number.isNaN(ts)) continue;
+    yearSet.add(String(new Date(ts).getUTCFullYear()));
+  }
+
+  // Get unique years, sorted
+  const years = Array.from(yearSet).sort();
+  // For each year after the first, add a vertical line at Jan 1
+  const annotations = {};
+  for (let i = 1; i < years.length; i++) {
+    const year = years[i];
+    annotations[`yearline${year}`] = {
+      type: 'line',
+      xMin: `${year}-01-01`,
+      xMax: `${year}-01-01`,
+      borderColor: 'rgba(0, 0, 0, 0.5)',
+      borderWidth: 2,
+      borderDash: [6, 6],
+      label: {
+        display: true,
+        content: year,
+        position: 'start',
+        color: 'white',
+        font: { weight: 'bold' }
+      }
+    };
+  }
+
+  // Add cutoff lines based on plot type
+  if (plotType === 'dark') {
+    // Dark: uniform cutoff at 2.15
+    annotations.uniformCutoff = {
+      type: 'line',
+      yMin: 2.15,
+      yMax: 2.15,
+      borderColor: 'red',
+      borderWidth: 2,
+      borderDash: [5, 5],
+    };
+  } else if (plotType === 'bias') {
+    // Bias: two cutoff lines at 512 and 514
+    annotations.biasCutoff512 = {
+      type: 'line',
+      yMin: 512,
+      yMax: 512,
+      borderColor: 'red',
+      borderWidth: 2,
+      borderDash: [5, 5],
+    };
+    annotations.biasCutoff514 = {
+      type: 'line',
+      yMin: 514,
+      yMax: 514,
+      borderColor: 'red',
+      borderWidth: 2,
+      borderDash: [5, 5],
+    };
+  } else if (plotType === 'flat') {
+    // Flat: sigmean cutoff at 0.05
+    annotations.sigmeanCutoff = {
+      type: 'line',
+      yMin: 0.05,
+      yMax: 0.05,
+      borderColor: 'red',
+      borderWidth: 2,
+      borderDash: [5, 5],
+    };
+  }
+
+  return { annotations };
+}
+
 function Overview({ onPlotClick }) {
   const [serviceStatus, setServiceStatus] = useState('Loading...');
   const [lastUpdated, setLastUpdated] = useState(new Date().toLocaleString());
@@ -40,7 +337,7 @@ function Overview({ onPlotClick }) {
   const [darkPlotData, setDarkPlotData] = useState(null);
   const [flatPlotData, setFlatPlotData] = useState(null);
   const [selectedUnits, setSelectedUnits] = useState({});
-  const [schedulerData, setSchedulerData] = useState([]);
+  const [schedulerSummary, setSchedulerSummary] = useState(EMPTY_SUMMARY);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -78,11 +375,26 @@ function Overview({ onPlotClick }) {
     return () => { cancelled = true; };
   }, []);
 
+  // This panel only ever shows totals, but it used to download all 162k
+  // scheduler rows (49 MB) every poll to count them client-side. limit=0 asks
+  // for the GROUP BY aggregates and no rows at all - a ~320 byte response.
   const fetchScheduler = useCallback(async () => {
     try {
-      const response = await axios.get(baseurl + '/scheduler');
-      const data = Array.isArray(response.data) ? response.data : (response.data.data || []);
-      setSchedulerData(data);
+      const response = await axios.get(baseurl + '/scheduler', { params: { limit: 0 } });
+      const payload = response.data;
+      if (Array.isArray(payload)) {
+        // Pre-pagination backend: fall back to counting rows ourselves.
+        setSchedulerSummary(summariseRows(payload));
+      } else if (payload.counts) {
+        setSchedulerSummary({
+          total: payload.total ?? 0,
+          byRun: payload.counts_by_input_type || {},
+          byGroup: payload.counts_by_config_type || {},
+          byStatus: payload.counts || {},
+        });
+      } else {
+        setSchedulerSummary(summariseRows(payload.data || []));
+      }
     } catch (err) {
       console.error('Error fetching scheduler data:', err);
     }
@@ -90,8 +402,12 @@ function Overview({ onPlotClick }) {
 
   usePolling(fetchScheduler, REFRESH_INTERVALS.scheduler);
 
+  // After all plot data is loaded, initialize selectedUnits if not set.
+  // `selectedUnits` is deliberately not a dependency: it used to be, so every
+  // click on a unit checkbox re-scanned all ~45k fetched rows to rebuild a set
+  // that was then thrown away. The functional update keeps the "only if empty"
+  // check correct without reading the value here.
   useEffect(() => {
-    // After all plot data is loaded, initialize selectedUnits if not set
     const allUnits = new Set();
     [biasPlotData, darkPlotData, flatPlotData].forEach(plotData => {
       if (plotData && Array.isArray(plotData)) {
@@ -103,12 +419,14 @@ function Overview({ onPlotClick }) {
         });
       }
     });
-    if (allUnits.size > 0 && Object.keys(selectedUnits).length === 0) {
+    if (allUnits.size === 0) return;
+    setSelectedUnits(prev => {
+      if (Object.keys(prev).length > 0) return prev;
       const initial = {};
       allUnits.forEach(u => { initial[u] = true; });
-      setSelectedUnits(initial);
-    }
-  }, [biasPlotData, darkPlotData, flatPlotData, selectedUnits]);
+      return initial;
+    });
+  }, [biasPlotData, darkPlotData, flatPlotData]);
 
   const handleShowLog = () => {
     // Fetch service log from API
@@ -158,278 +476,126 @@ function Overview({ onPlotClick }) {
       });
   };
 
-  function getPlotChartData(plotData, plotType) {
-    if (!plotData || !Array.isArray(plotData)) return null;
-    
-    // Group data by unit
-    const unitData = {};
-    plotData.forEach(entry => {
-      const unit = entry.unit || '';
-      if (unit) {
-        if (!unitData[unit]) {
-          unitData[unit] = [];
-        }
-        unitData[unit].push(entry);
-      }
-    });
-
-    // Get all units and filter by selected ones
-    const allUnits = Object.keys(unitData).sort();
-    const selectedUnitsList = allUnits.filter(unit => selectedUnits[unit]);
-
-    const datasets = selectedUnitsList.map((unit, idx) => {
-      const color = TABLEAU_20[idx % TABLEAU_20.length];
-      // Copy before sorting: sort() mutates in place, and these arrays hold
-      // the same objects as the plotData state.
-      const entries = [...(unitData[unit] || [])].sort((a, b) => {
-        const dateA = a.nightdate ? new Date(a.nightdate) : new Date(0);
-        const dateB = b.nightdate ? new Date(b.nightdate) : new Date(0);
-        return dateA - dateB;
-      });
-
-      // Deduplicate by date (and by filter for flat)
-      const seenKeys = new Set();
-      const uniqueEntries = entries.filter(entry => {
-        if (!entry.nightdate) return false;
-        const date = new Date(entry.nightdate).toISOString().slice(0, 10);
-        const filterKey = plotType === 'flat' ? (entry.filter || '') : '';
-        const key = `${date}|${filterKey}`;
-        if (seenKeys.has(key)) return false;
-        seenKeys.add(key);
-        return true;
-      });
-
-      const data = uniqueEntries.map(entry => {
-        let y, std, filter;
-        
-        if (plotType === 'dark') {
-          y = entry.uniform || 0;
-          std = 0; // uniform has no error bars
-        } else if (plotType === 'flat') {
-          y = entry.sigmean || 0;
-          std = 0; // sigmean has no error bars
-        } else { // bias
-          y = entry.clipmed || 0;
-          std = entry.clipstd || 0;
-        }
-        
-        filter = entry.filter || '';
-        
-        // Extract date from nightdate field and convert to timestamp for time scale
-        let timestamp;
-        if (entry.nightdate) {
-          const dateObj = new Date(entry.nightdate);
-          if (!isNaN(dateObj.getTime())) {
-            //date = dateObj.toISOString().slice(0, 10);
-            timestamp = dateObj.getTime();
-          } else {
-            //date = new Date().toISOString().slice(0, 10);
-            timestamp = new Date().getTime();
-          }
-        } else {
-          //date = new Date().toISOString().slice(0, 10);
-          timestamp = new Date().getTime();
-        }
-
-        return {
-          x: timestamp, // Use timestamp for time scale
-          y,
-          yMin: y - std,
-          yMax: y + std,
-          std: std,
-          filter: filter,
-          sanity: entry.sanity,
-        };
-      });
-
-      return {
-        label: unit,
-        data,
-        borderColor: color,
-        backgroundColor: color,
-        errorBarColor: color,
-        errorBarWhiskerColor: color,
-        errorBarWhiskerSize: 3,
-        type: plotType === 'dark' || plotType === 'flat' ? 'scatter' : 'lineWithErrorBars',
-        showLine: false,
-        pointRadius: 3,
-        pointHoverRadius: 6,
-        pointBackgroundColor: color,
-        pointBorderColor: color,
-        pointStyle: data.map(point => point.sanity === false ? 'crossRot' : 'circle'),
-      };
-    });
-    return { datasets };
-  }
-
-  // Year change annotations function copied exactly from _overview.js
-  function getYearChangeAnnotations(plotData, plotType = null) {
-    if (!plotData || !Array.isArray(plotData)) return {};
-    
-    // Collect all dates from all entries
-    const allDates = [];
-    plotData.forEach(entry => {
-      if (entry.nightdate) {
-        const date = new Date(entry.nightdate).toISOString().slice(0, 10);
-        allDates.push(date);
-      }
-    });
-    
-    // Get unique years, sorted
-    const years = Array.from(new Set(allDates.map(d => d.slice(0, 4)))).sort();
-    // For each year after the first, add a vertical line at Jan 1
-    const annotations = {};
-    for (let i = 1; i < years.length; i++) {
-      const year = years[i];
-      annotations[`yearline${year}`] = {
-        type: 'line',
-        xMin: `${year}-01-01`,
-        xMax: `${year}-01-01`,
-        borderColor: 'rgba(0, 0, 0, 0.5)',
-        borderWidth: 2,
-        borderDash: [6, 6],
-        label: {
-          display: true,
-          content: year,
-          position: 'start',
-          color: 'white',
-          font: { weight: 'bold' }
-        }
-      };
-    }
-    
-    // Add cutoff lines based on plot type
-    if (plotType === 'dark') {
-      // Dark: uniform cutoff at 2.15
-      annotations.uniformCutoff = {
-        type: 'line',
-        yMin: 2.15,
-        yMax: 2.15,
-        borderColor: 'red',
-        borderWidth: 2,
-        borderDash: [5, 5],
-      };
-    } else if (plotType === 'bias') {
-      // Bias: two cutoff lines at 512 and 514
-      annotations.biasCutoff512 = {
-        type: 'line',
-        yMin: 512,
-        yMax: 512,
-        borderColor: 'red',
-        borderWidth: 2,
-        borderDash: [5, 5],
-      };
-      annotations.biasCutoff514 = {
-        type: 'line',
-        yMin: 514,
-        yMax: 514,
-        borderColor: 'red',
-        borderWidth: 2,
-        borderDash: [5, 5],
-      };
-    } else if (plotType === 'flat') {
-      // Flat: sigmean cutoff at 0.05
-      annotations.sigmeanCutoff = {
-        type: 'line',
-        yMin: 0.05,
-        yMax: 0.05,
-        borderColor: 'red',
-        borderWidth: 2,
-        borderDash: [5, 5],
-      };
-    }
-    
-    return { annotations };
-  }
-
   // These were called inline in JSX, so every scheduler poll re-grouped,
   // re-sorted and re-deduplicated years of masterframe records and handed
   // Chart.js brand-new dataset objects to diff. They only depend on the
   // fetched data and the unit checkboxes.
   const biasChartData = useMemo(
-    () => getPlotChartData(biasPlotData, 'bias'),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => getPlotChartData(biasPlotData, 'bias', selectedUnits),
     [biasPlotData, selectedUnits]
   );
   const darkChartData = useMemo(
-    () => getPlotChartData(darkPlotData, 'dark'),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => getPlotChartData(darkPlotData, 'dark', selectedUnits),
     [darkPlotData, selectedUnits]
   );
   const flatChartData = useMemo(
-    () => getPlotChartData(flatPlotData, 'flat'),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => getPlotChartData(flatPlotData, 'flat', selectedUnits),
     [flatPlotData, selectedUnits]
   );
 
   const biasAnnotations = useMemo(
     () => getYearChangeAnnotations(biasPlotData, 'bias'),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [biasPlotData]
   );
   const darkAnnotations = useMemo(
     () => getYearChangeAnnotations(darkPlotData, 'dark'),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [darkPlotData]
   );
   const flatAnnotations = useMemo(
     () => getYearChangeAnnotations(flatPlotData, 'flat'),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [flatPlotData]
   );
 
-  // Tooltip callbacks for all plots copied exactly from _overview.js
-  const tooltipTitleCallback = function(context) {
-    let date = context[0].parsed.x;
-    if (typeof date === 'number') {
-      date = new Date(date);
+  // Clicking a point jumps to the Pipeline tab for that observation date.
+  const handlePlotPointClick = useCallback((event, elements) => {
+    if (elements.length > 0) {
+      const element = elements[0];
+      let date = element.element.$context.raw.x;
+      // Convert timestamp to date string if needed
+      if (typeof date === 'number') {
+        date = new Date(date).toISOString().slice(0, 10);
+      }
+      if (date !== null) {
+        onPlotClick(date);
+      }
     }
-    if (date instanceof Date && !isNaN(date)) {
-      return date.toISOString().slice(0, 10);
-    }
-    if (typeof date === 'string') {
-      return date.slice(0, 10);
-    }
-    return date;
-  };
+  }, [onPlotClick]);
 
-  // Calculate summary statistics for scheduler data
-  const schedulerSummary = React.useMemo(() => {
-    const total = schedulerData.length;
-    const byRun = schedulerData.reduce((acc, item) => {
-      const run = item.input_type || 'Unknown';
-      acc[run] = (acc[run] || 0) + 1;
-      return acc;
-    }, {});
-    const byGroup = schedulerData.reduce((acc, item) => {
-      const group = item.type || 'Unknown';
-      acc[group] = (acc[group] || 0) + 1;
-      return acc;
-    }, {});
-    const byStatus = schedulerData.reduce((acc, item) => {
-      const status = item.status || 'Unknown';
-      acc[status] = (acc[status] || 0) + 1;
-      return acc;
-    }, {});
-    
-    return { total, byRun, byGroup, byStatus };
-  }, [schedulerData]);
+  const handlePlotHover = useCallback((event, elements) => {
+    event.native.target.style.cursor = elements.length ? 'pointer' : 'default';
+  }, []);
 
-  // Utility for status color
-  function getStatusColor(status) {
-    switch (status?.toLowerCase()) {
-      case 'processing':
-        return '#FFA500'; // orange
-      case 'pending':
-        return '#6c757d'; // gray
-      case 'completed':
-        return '#28A745'; // green
-      case 'failed':
-        return '#FF0000'; // red
-      default:
-        return '#6c757d';
-    }
-  }
+  // One options factory for all three plots: the charts are responsive and
+  // sized by their CSS container, so no width/height props are needed.
+  const buildPlotOptions = useCallback(
+    ({ title, yTitle, annotations, tooltipLabel, yTicks = formatYTick, yGrid }) => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      // These plots hold the full masterframe history - measured today: 7,357
+      // bias rows, 5,434 dark, 32,458 flat. Chart.js animates every element for
+      // 1000ms by default, and runs a further 400ms transition on every hover,
+      // repainting the whole canvas on each frame. Off, an update is one paint.
+      animation: false,
+      onClick: handlePlotPointClick,
+      onHover: handlePlotHover,
+      plugins: {
+        legend: CHART_LEGEND,
+        title: { display: true, text: title },
+        annotation: annotations,
+        tooltip: {
+          // The tooltip declares `_fallback: false` for its animation, so it
+          // does not inherit the setting above and would otherwise re-draw the
+          // entire chart for 400ms every time the pointer moves onto a point.
+          animation: false,
+          callbacks: {
+            title: tooltipTitleCallback,
+            label: tooltipLabel,
+          }
+        }
+      },
+      scales: {
+        x: CHART_X_SCALE,
+        y: {
+          title: { display: true, text: yTitle },
+          ...(yGrid ? { grid: yGrid } : {}),
+          ticks: { callback: yTicks },
+        },
+      },
+    }),
+    [handlePlotPointClick, handlePlotHover]
+  );
+
+  const biasOptions = useMemo(
+    () => buildPlotOptions({
+      title: 'Bias CLIPMED vs DATE-OBS',
+      yTitle: 'CLIPMED (ADU)',
+      annotations: biasAnnotations,
+      tooltipLabel: biasTooltipLabel,
+    }),
+    [buildPlotOptions, biasAnnotations]
+  );
+
+  const darkOptions = useMemo(
+    () => buildPlotOptions({
+      title: 'Dark UNIFORM vs DATE-OBS',
+      yTitle: 'UNIFORM',
+      annotations: darkAnnotations,
+      tooltipLabel: darkTooltipLabel,
+      yTicks: darkYTick,
+      yGrid: DARK_Y_GRID,
+    }),
+    [buildPlotOptions, darkAnnotations]
+  );
+
+  const flatOptions = useMemo(
+    () => buildPlotOptions({
+      title: 'Flat SIGMEAN vs DATE-OBS',
+      yTitle: 'SIGMEAN',
+      annotations: flatAnnotations,
+      tooltipLabel: flatTooltipLabel,
+    }),
+    [buildPlotOptions, flatAnnotations]
+  );
 
   return (
     <div className="overview-container">
@@ -449,7 +615,7 @@ function Overview({ onPlotClick }) {
         </div>
         
         {/* Queue Summary Box */}
-        {schedulerData.length > 0 && (
+        {schedulerSummary.total > 0 && (
           <div className="scheduler-summary-box">
             <div className="scheduler-summary-item">
               <div className="scheduler-summary-label">Total Items</div>
@@ -522,77 +688,7 @@ function Overview({ onPlotClick }) {
         <div className="plot-placeholder">
           <div className="plot-container">
             {biasPlotData ? (
-              <Line
-                data={biasChartData}
-                options={{
-                  responsive: false,
-                  maintainAspectRatio: false,
-                  onClick: (event, elements) => {
-                    if (elements.length > 0) {
-                      const element = elements[0];
-                      let date = element.element.$context.raw.x;
-                      // Convert timestamp to date string if needed
-                      if (typeof date === 'number') {
-                        date = new Date(date).toISOString().slice(0, 10);
-                      }
-                      if (date !== null) {
-                        onPlotClick(date);
-                      }
-                    }
-                  },
-                  onHover: (event, elements) => {
-                    event.native.target.style.cursor = elements.length ? 'pointer' : 'default';
-                  },
-                  plugins: {
-                    legend: { 
-                      position: 'top',
-                      labels: {
-                        sort: (a, b) => a.text.localeCompare(b.text)
-                      }
-                    },
-                    title: { display: true, text: 'Bias CLIPMED vs DATE-OBS' },
-                    annotation: biasAnnotations,
-                    tooltip: {
-                      callbacks: {
-                        title: tooltipTitleCallback,
-                        label: function(context) {
-                          const y = context.parsed.y;
-                          const std = context.raw.std;
-                          const label = context.dataset.label || '';
-                          if (std !== undefined) {
-                            return `${label}: ${y.toFixed(1)} ± ${std.toFixed(1)}`;
-                          }
-                          return `${label}: ${y.toFixed(1)}`;
-                        }
-                      }
-                    }
-                  },
-                  scales: {
-                    x: {
-                      type: 'time',
-                      time: {
-                        unit: 'day',
-                        displayFormats: { day: 'MM-dd' }
-                      },
-                      title: { display: true, text: 'Observation Date (UTC)' },
-                      ticks: { maxRotation: 90, minRotation: 45, autoSkip: true, maxTicksLimit: 50 },
-                    },
-                    y: { 
-                      title: { display: true, text: 'CLIPMED (ADU)' },
-                      ticks: {
-                        callback: function(value) {
-                          if (value % 1 === 0) {
-                            return value;
-                          }
-                          return parseFloat(value.toFixed(10)).toString();
-                        }
-                      }
-                    },
-                  },
-                }}
-                width={2000}
-                height={400}
-              />
+              <Line data={biasChartData} options={biasOptions} />
             ) : (
               "Loading plot..."
             )}
@@ -603,84 +699,7 @@ function Overview({ onPlotClick }) {
         <div className="plot-placeholder">
           <div className="plot-container">
             {darkPlotData ? (
-              <Line
-                data={darkChartData}
-                options={{
-                  responsive: false,
-                  maintainAspectRatio: false,
-                  onClick: (event, elements) => {
-                    if (elements.length > 0) {
-                      const element = elements[0];
-                      let date = element.element.$context.raw.x;
-                      // Convert timestamp to date string if needed
-                      if (typeof date === 'number') {
-                        date = new Date(date).toISOString().slice(0, 10);
-                      }
-                      if (date !== null) {
-                        onPlotClick(date);
-                      }
-                    }
-                  },
-                  onHover: (event, elements) => {
-                    event.native.target.style.cursor = elements.length ? 'pointer' : 'default';
-                  },
-                  plugins: {
-                    legend: { 
-                      position: 'top',
-                      labels: {
-                        sort: (a, b) => a.text.localeCompare(b.text)
-                      }
-                    },
-                    title: { display: true, text: 'Dark UNIFORM vs DATE-OBS' },
-                    annotation: darkAnnotations,
-                    tooltip: {
-                      callbacks: {
-                        title: tooltipTitleCallback,
-                        label: function(context) {
-                          const y = context.parsed.y;
-                          const label = context.dataset.label || '';
-                          return `${label}: ${y.toFixed(2)}`;
-                        }
-                      }
-                    }
-                  },
-                  scales: {
-                    x: {
-                      type: 'time',
-                      time: {
-                        unit: 'day',
-                        displayFormats: { day: 'MM-dd' }
-                      },
-                      title: { display: true, text: 'Observation Date (UTC)' },
-                      ticks: { maxRotation: 90, minRotation: 45, autoSkip: true, maxTicksLimit: 50 },
-                    },
-                    y: { 
-                      title: { display: true, text: 'UNIFORM' },
-                      grid: {
-                        color: function(context) {
-                          if (context.tick.value === 2.15) {
-                            return 'red';
-                          }
-                          return 'rgba(0, 0, 0, 0.1)';
-                        }
-                      },
-                      ticks: {
-                        callback: function(value) {
-                          if (value === 2.15) {
-                            return 'Cutoff: 2.15';
-                          }
-                          if (value % 1 === 0) {
-                            return value;
-                          }
-                          return parseFloat(value.toFixed(10)).toString();
-                        }
-                      }
-                    },
-                  },
-                }}
-                width={2000}
-                height={400}
-              />
+              <Line data={darkChartData} options={darkOptions} />
             ) : (
               "Loading plot..."
             )}
@@ -691,74 +710,7 @@ function Overview({ onPlotClick }) {
         <div className="plot-placeholder">
           <div className="plot-container">
             {flatPlotData ? (
-              <Line
-                data={flatChartData}
-                options={{
-                  responsive: false,
-                  maintainAspectRatio: false,
-                  onClick: (event, elements) => {
-                    if (elements.length > 0) {
-                      const element = elements[0];
-                      let date = element.element.$context.raw.x;
-                      // Convert timestamp to date string if needed
-                      if (typeof date === 'number') {
-                        date = new Date(date).toISOString().slice(0, 10);
-                      }
-                      if (date !== null) {
-                        onPlotClick(date);
-                      }
-                    }
-                  },
-                  onHover: (event, elements) => {
-                    event.native.target.style.cursor = elements.length ? 'pointer' : 'default';
-                  },
-                  plugins: {
-                    legend: { 
-                      position: 'top',
-                      labels: {
-                        sort: (a, b) => a.text.localeCompare(b.text)
-                      }
-                    },
-                    title: { display: true, text: 'Flat SIGMEAN vs DATE-OBS' },
-                    annotation: flatAnnotations,
-                    tooltip: {
-                      callbacks: {
-                        title: tooltipTitleCallback,
-                        label: function(context) {
-                          const y = context.parsed.y;
-                          const filter = context.raw.filter;
-                          const label = context.dataset.label || '';
-                          return `${label} (${filter}): ${y.toFixed(2)}`;
-                        }
-                      }
-                    }
-                  },
-                  scales: {
-                    x: {
-                      type: 'time',
-                      time: {
-                        unit: 'day',
-                        displayFormats: { day: 'MM-dd' }
-                      },
-                      title: { display: true, text: 'Observation Date (UTC)' },
-                      ticks: { maxRotation: 90, minRotation: 45, autoSkip: true, maxTicksLimit: 50 },
-                    },
-                    y: { 
-                      title: { display: true, text: 'SIGMEAN' },
-                      ticks: {
-                        callback: function(value) {
-                          if (value % 1 === 0) {
-                            return value;
-                          }
-                          return parseFloat(value.toFixed(10)).toString();
-                        }
-                      }
-                    },
-                  },
-                }}
-                width={2000}
-                height={400}
-              />
+              <Line data={flatChartData} options={flatOptions} />
             ) : (
               "Loading plot..."
             )}

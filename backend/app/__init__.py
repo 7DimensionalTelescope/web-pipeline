@@ -1,12 +1,41 @@
+import os
+from datetime import timedelta
+
+from dotenv import load_dotenv
 from flask import Flask
 from flask_mail import Mail
 from flask_cors import CORS
 
+from .auth import load_secret_key
+
 mail = Mail()
+
+load_dotenv()
+
 
 def create_app():
     app = Flask(__name__, static_folder='../../frontend/build', static_url_path="/static/")
     app.config.from_object('config.Config')
+
+    # Signing key for the session cookie issued by /api/validate-password.
+    # load_secret_key() raises with instructions if SDT_SECRET_KEY is unset --
+    # starting without it would mean handing out forgeable sessions.
+    app.secret_key = load_secret_key()
+
+    # The site is HTTPS-only behind nginx, so the session cookie is marked
+    # Secure. SameSite=Lax keeps it off cross-site POSTs, which is what stops a
+    # third-party page from driving the destructive scheduler endpoints with a
+    # logged-in user's cookie.
+    app.config.update(
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.getenv("SDT_SESSION_COOKIE_SECURE", "1").lower()
+        not in ("0", "false", "no"),
+        PERMANENT_SESSION_LIFETIME=timedelta(
+            hours=float(os.getenv("SDT_SESSION_HOURS", "12"))
+        ),
+    )
+
     mail.init_app(app)
 
     CORS(app, resources={
@@ -23,4 +52,3 @@ def create_app():
         from .routes import api_bp
         app.register_blueprint(api_bp)
     return app
-

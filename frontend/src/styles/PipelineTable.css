@@ -1,30 +1,46 @@
-/* Main Container Styles */
+/* ===========================================================================
+   Pipeline table
+   ---------------------------------------------------------------------------
+   Also imported by Queue.js and QA.js, so everything here is shared chrome:
+   panel container, toolbar controls, table skin, progress bars, popup content.
+   All values come from the tokens declared in App.css.
+   =========================================================================== */
+
+/* ---------------------------------------------------------------------------
+   Panel container
+   ------------------------------------------------------------------------ */
+
 .pipeline-container {
+  box-sizing: border-box;
+  width: auto;
   max-width: 100%;
-  margin: 10px;
-  padding: 15px;
-  border: 1px solid #ddd;
-  border-radius: 10px;
-  background-color: #ffffff;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+  margin: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-md);
 }
 
-/* Header and Controls */
+/* ---------------------------------------------------------------------------
+   Header and controls
+   ------------------------------------------------------------------------ */
+
 .header-section {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 12px;
-  margin-bottom: 15px;
-  padding: 10px 0;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) 0;
 }
 
 .pipeline-title {
-  font-size: 18px;
-  font-weight: bold;
-  color: #333;
-  margin-bottom: 10px;
-  padding-top: 10px;
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+  margin-bottom: var(--space-3);
+  padding-top: var(--space-3);
 }
 
 .controls-toolbar {
@@ -32,14 +48,14 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 16px;
+  gap: var(--space-2) var(--space-4);
   width: 100%;
 }
 
 .controls-filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--space-3);
   align-items: center;
   flex: 1;
   min-width: 0;
@@ -47,9 +63,9 @@
 
 .controls-filters h4 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 500;
-  color: #333;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
 }
 
 .header-refresh-icon-btn {
@@ -58,55 +74,70 @@
 
 .date-input,
 .search-input {
-  padding: 8px 12px; /* Increased padding */
-  border: 1px solid #ccc;
-  border-radius: 6px; /* More rounded */
-  font-size: 14px; /* Larger for readability */
+  box-sizing: border-box;
+  padding: var(--control-padding-y) var(--control-padding-x);
+  min-height: var(--control-height);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-lg);
+  color: var(--color-text);
+  background-color: var(--color-surface);
   width: 100%;
   max-width: 200px;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color var(--transition-base), box-shadow var(--transition-base);
 }
 
 .date-input:focus,
 .search-input:focus {
-  border-color: #1976D2;
-  box-shadow: 0 0 5px rgba(25, 118, 210, 0.3);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
   outline: none;
+}
+
+.date-input:focus-visible,
+.search-input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .unit-controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 0px 10px;
+  gap: 0 var(--space-3);
   align-items: center;
-  width: auto; /* Allow it to fit content by default */
+  width: auto;
 }
 
 .unit-toggle-btn {
-  padding: 6px 12px;
-  font-size: 12px;
-  background-color: #1976D2; /* Modern blue */
-  color: white;
+  padding: var(--space-2) var(--space-3);
+  min-height: var(--hit-min);
+  font-size: var(--font-size-sm);
+  background-color: var(--color-primary);
+  color: var(--color-text-inverse);
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   cursor: pointer;
-
-  font-weight: 500;
-  transition: background-color 0.2s ease, transform 0.1s ease;
+  font-weight: var(--font-weight-medium);
+  transition: background-color var(--transition-base), transform var(--transition-fast);
 }
 
 .unit-toggle-btn:hover {
-  background-color: #1565C0;
+  background-color: var(--color-primary-hover);
 }
 
 .unit-toggle-btn:active {
   transform: scale(0.98);
 }
 
+.unit-toggle-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
 .unit-checkboxes {
-  display: flex; /* Use flexbox instead of grid */
-  flex-wrap: wrap; /* Allow wrapping to the next line */
-  gap: 3px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
   width: 100%;
   padding: 0;
 }
@@ -114,70 +145,105 @@
 .unit-checkbox {
   display: flex;
   align-items: center;
-  gap: 3px;
-  font-size: 12px;
-  flex: 0 0 auto; /* Prevent checkboxes from stretching */
+  gap: var(--space-1);
+  /* WCAG 2.2 target size (24x24 minimum) for the label + box together. */
+  min-height: 24px;
+  padding: 2px var(--space-1) 2px 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+  cursor: pointer;
+  flex: 0 0 auto;
 }
 
-/* Ensure checkboxes are touch-friendly on mobile */
-.unit-checkbox input[type="checkbox"] {
-  width: 12px;
-  height: 12px;
+.unit-checkbox input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
   margin: 0;
-  accent-color: #1976D2;
+  accent-color: var(--color-primary);
+  cursor: pointer;
 }
 
-/* Caveat Text */
+/* Ring on the label (the full hit area), not on the 16px box inside it. */
+.unit-checkbox:focus-within {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+  border-radius: var(--radius-sm);
+}
+
+.unit-checkbox input[type='checkbox']:focus-visible {
+  outline: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Caveat text
+   ------------------------------------------------------------------------ */
+
 .caveat {
-  font-size: 12px;
-  color: #555;
-  margin: 5px 0 10px 0;
-  line-height: 1.4;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  margin: var(--space-1) 0 var(--space-3) 0;
+  line-height: var(--line-height-normal);
 }
 
 .caveat a {
-  color: #1976D2;
+  color: var(--color-primary-text);
   text-decoration: none;
 }
 
-.caveat a:hover {
+.caveat a:hover,
+.caveat a:focus-visible {
   text-decoration: underline;
 }
 
-/* Table Styles */
+/* ---------------------------------------------------------------------------
+   Table
+   ---------------------------------------------------------------------------
+   .table-wrapper is the only element that scrolls sideways; the page body
+   never does. Tables keep a min-width so columns stay readable and the
+   wrapper takes the overflow instead of squashing cells.
+   ------------------------------------------------------------------------ */
+
 .table-wrapper {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   width: 100%;
+  max-width: 100%;
 }
 
 .pipeline-table {
   width: 100%;
   border-collapse: collapse;
-  background-color: #fff;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 12px;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-md);
 }
 
 .pipeline-table th,
 .pipeline-table td {
-  padding: 6px 8px;
+  padding: var(--space-2) var(--space-3);
   text-align: left;
-  border-bottom: 1px solid #e0e0e0;
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .pipeline-table th {
-  background-color: #f9f9f9;
-  font-weight: 600;
-  color: #333;
+  background-color: var(--color-table-head-bg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
 }
 
 .pipeline-table th.sortable-header {
   cursor: pointer;
+  user-select: none;
 }
 
 .pipeline-table th.sortable-header:hover {
-  background-color: #f1f1f1;
+  background-color: var(--color-surface-accent);
+}
+
+.pipeline-table th.sortable-header:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: calc(-1 * var(--focus-ring-width));
 }
 
 .pipeline-table td {
@@ -194,46 +260,91 @@
 }
 
 .sort-icon {
-  margin-left: 4px;
-  font-size: 8px;
+  margin-left: var(--space-1);
+  font-size: 10px;
 }
 
 .pipeline-row:hover {
-  background-color: #f5f5f5;
-  transition: background-color 0.2s ease;
+  background-color: var(--color-row-hover);
+  transition: background-color var(--transition-base);
 }
 
-/* Progress Bar */
+/* ---------------------------------------------------------------------------
+   Progress bars
+   ---------------------------------------------------------------------------
+   The fill colour is injected from JS (getProgressColor) and can be anything
+   from pale yellow to saturated red, so the label uses --color-text-on-fill,
+   which clears 4.5:1 against every colour that function can return
+   (red 5.0:1, green 6.3:1, orange 10.0:1, pale yellow 19.0:1, track 17.4:1).
+   It used to be white with a text-shadow, i.e. 2.0:1 over an orange bar.
+   ------------------------------------------------------------------------ */
+
 .custom-progress-bar {
   position: relative;
-  width: 80px;
-  height: 12px;
-  background-color: #e9ecef;
-  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  width: 100px;
+  min-width: 80px;
+  height: 18px;
+  background-color: var(--color-progress-track);
+  border-radius: var(--radius-sm);
   overflow: hidden;
   box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.1);
 }
 
 .custom-progress-fill {
   height: 100%;
-  transition: width 0.3s ease-in-out;
+  border-radius: var(--radius-sm);
+  transition: width var(--transition-base), background-color var(--transition-base);
 }
 
 .custom-progress-label {
   position: absolute;
-  top: 50%;
   left: 50%;
+  top: 50%;
   transform: translate(-50%, -50%);
-  font-size: 8px;
-  color: #fff;
-  font-weight: bold;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.5);
+  z-index: 1;
+  font-size: 0.85em;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-on-fill);
+  white-space: nowrap;
 }
 
-/* Action Buttons */
+.progress-bar-container {
+  position: relative;
+  width: 100%;
+  height: 18px;
+  background: var(--color-progress-track);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.progress-bar-fill {
+  width: var(--progress-width, 0%);
+  height: 100%;
+  background: var(--progress-color, #fffbe6);
+  border-radius: var(--radius-md);
+  transition: width var(--transition-base), background-color var(--transition-base);
+}
+
+.progress-bar-label {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 0.85em;
+  color: var(--color-text-on-fill);
+  font-weight: var(--font-weight-normal);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------------------
+   Action buttons
+   ------------------------------------------------------------------------ */
+
 .action-buttons {
   display: flex;
-  gap: 4px;
+  gap: var(--space-1);
   flex-wrap: wrap;
   justify-content: center;
 }
@@ -241,20 +352,62 @@
 .icon-btn {
   background: none;
   border: none;
-  padding: 3px;
+  padding: var(--space-1);
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  color: #666;
-  transition: color 0.2s ease;
-  display: flex;
+  color: var(--color-text-muted);
+  transition: color var(--transition-base), background-color var(--transition-base);
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
 }
 
 .icon-btn:hover {
-  color: #333;
-  background: none;
+  color: var(--color-text-strong);
+  background: var(--color-surface-accent);
 }
 
-/* Popup Styles */
+.icon-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+  color: var(--color-text-strong);
+}
+
+.expand-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: var(--space-1);
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.2em;
+  color: var(--color-primary-text);
+  transition: color var(--transition-base), background-color var(--transition-base);
+}
+
+.expand-btn:hover {
+  /* Previously #ffffff, which made the chevron vanish on the white row. */
+  color: var(--color-primary-hover);
+  background: var(--color-surface-accent);
+}
+
+.expand-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* ---------------------------------------------------------------------------
+   Popup shell
+   ---------------------------------------------------------------------------
+   Left as-is on purpose: the shared <Popup> component owns this markup.
+   ------------------------------------------------------------------------ */
+
 .popup-overlay {
   position: fixed;
   top: 0;
@@ -340,12 +493,15 @@
   overflow-y: auto;
 }
 
-/* Comments Section */
+/* ---------------------------------------------------------------------------
+   Comments
+   ------------------------------------------------------------------------ */
+
 .comments-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: #333;
-  margin-bottom: 10px;
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+  margin-bottom: var(--space-3);
 }
 
 .comments-container {
@@ -356,65 +512,74 @@
 .comments-list {
   max-height: 200px;
   overflow-y: auto;
-  margin-bottom: 15px;
+  margin-bottom: var(--space-4);
 }
 
 .comment-card {
-  background: #f9f9f9;
-  border-radius: 6px;
-  padding: 8px;
-  margin-bottom: 8px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+  background: var(--color-surface-alt);
+  border-radius: var(--radius-md);
+  padding: var(--space-2);
+  margin-bottom: var(--space-2);
+  box-shadow: var(--shadow-sm);
 }
 
 .comment-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 6px;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
 }
 
 .comment-author {
-  font-weight: 600;
-  color: #2c3e50;
-  font-size: 12px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
 }
 
 .comment-datetime {
-  font-size: 10px;
-  color: #7f8c8d;
+  /* was #7f8c8d - 3.3:1 on the card background; now 5.1:1 */
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
 }
 
 .comment-text {
   margin: 0;
-  font-size: 12px;
-  color: #34495e;
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
   word-break: break-word;
 }
 
-.no-comments, .no-images {
-  color: #7f8c8d;
+.no-comments,
+.no-images {
+  color: var(--color-text-muted);
   font-style: italic;
   text-align: center;
-  margin: 15px 0;
+  margin: var(--space-4) 0;
 }
 
-/* Add Comment Section */
+/* Add comment */
 .add-comment-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .author-input,
 .comment-input {
-  padding: 8px;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 12px;
-  background: #fff;
+  box-sizing: border-box;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+  background: var(--color-surface);
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.05);
   width: 100%;
+}
+
+.author-input {
+  min-height: var(--control-height);
 }
 
 .comment-input {
@@ -425,36 +590,52 @@
 .author-input:focus,
 .comment-input:focus {
   outline: none;
-  border-color: #28A745;
-  box-shadow: 0 0 5px rgba(40, 167, 69, 0.3);
+  border-color: var(--status-ok-solid);
+  box-shadow: 0 0 0 3px rgba(30, 126, 52, 0.2);
+}
+
+.author-input:focus-visible,
+.comment-input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .add-comment-btn {
-  padding: 8px 16px;
-  background: #28A745;
-  color: white;
+  padding: var(--space-2) var(--space-4);
+  min-height: var(--hit-min);
+  background: var(--status-ok-solid);
+  color: var(--color-text-inverse);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  transition: background 0.2s ease;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  transition: background-color var(--transition-base);
 }
 
 .add-comment-btn:hover:not(:disabled) {
-  background: #218838;
+  background: var(--status-ok-hover);
+}
+
+.add-comment-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .add-comment-btn:disabled {
-  background: #ccc;
+  background: var(--color-border-strong);
+  color: var(--color-text);
   cursor: not-allowed;
 }
 
-/* Image Gallery */
+/* ---------------------------------------------------------------------------
+   Image gallery
+   ------------------------------------------------------------------------ */
+
 .image-gallery {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 10px;
+  gap: var(--space-3);
   max-height: 400px;
   overflow-y: auto;
 }
@@ -464,349 +645,135 @@
 }
 
 .image-item h4 {
-  margin: 4px 0;
-  font-size: 10px;
+  margin: var(--space-1) 0;
+  font-size: var(--font-size-xs);
   word-break: break-all;
 }
 
 .image-item img {
   max-width: 100%;
   height: auto;
-  border-radius: 4px;
-  border: 1px solid #ddd;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
 }
 
-/* Status Messages */
+/* ---------------------------------------------------------------------------
+   Status messages
+   ------------------------------------------------------------------------ */
+
 .error-box {
-  background-color: #f8d7da;
-  border: 1px solid #f5c6cb;
-  border-radius: 4px;
-  padding: 8px;
+  background-color: var(--color-danger-bg);
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
   text-align: center;
-  color: #721c24;
-  font-size: 12px;
+  color: var(--color-danger-fg); /* 8.3:1 on --color-danger-bg */
+  font-size: var(--font-size-sm);
 }
 
 .loading-box {
   text-align: center;
-  padding: 8px;
-  color: #555;
-  background-color: #fff;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 12px;
+  padding: var(--space-2);
+  color: var(--color-text-muted);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
 }
 
-/* Add this to your existing popup styles */
+/* Log popup content */
 .log-content {
   white-space: pre-wrap;
-  font-family: monospace; 
-  margin: 0; 
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  margin: 0;
 }
 
 .error-line {
-  color: #ff0000; 
-  display: block; 
-  font-weight: bold;
+  color: var(--status-error-text); /* was #ff0000 - 4.0:1 on white */
+  display: block;
+  font-weight: var(--font-weight-bold);
 }
 
 .warning-line {
-  color: hsl(20, 100%, 50%);
+  color: var(--status-warn-text); /* was hsl(20,100%,50%) - 3.2:1 on white */
   display: block;
-  font-weight: bold;
+  font-weight: var(--font-weight-bold);
 }
 
-/* Media Queries for Responsiveness */
-@media (min-width: 768px) {
-  .pipeline-container {
-    max-width: 1800px;
-    margin: 20px auto;
-    padding: 30px;
-    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
-  }
-
-  .header-section {
-    flex-direction: row;
-    justify-content: space-between;
-    align-items: center;
-    gap: 20px;
-  }
-
-  .pipeline-title {
-    font-size: 18px;
-    margin-bottom: 15px;
-    padding-top: 20px;
-  }
-
-  .controls-toolbar {
-    flex-wrap: nowrap;
-  }
-
-  .controls-filters {
-    flex-wrap: nowrap;
-    gap: 15px;
-  }
-
-  .date-input,
-  .search-input {
-    font-size: 14px;
-    width: auto;
-  }
-
-  .search-input {
-    max-width: 250px;
-  }
-
-  .unit-controls {
-    gap: 5px 15px;
-  }
-
-  .unit-checkboxes {
-    gap: 0px 10px;
-    padding: 0px;
-  }
-
-  .unit-checkbox {
-    font-size: 12px;
-  }
-
-  .pipeline-table {
-    font-size: 13px;
-  }
-
-  .pipeline-table th,
-  .pipeline-table td {
-    padding: 8px 10px;
-  }
-
-  .sort-icon {
-    font-size: 10px;
-  }
-
-  .custom-progress-bar {
-    width: 100px;
-    height: 15px;
-  }
-
-  .custom-progress-label {
-    font-size: 10px;
-  }
-
-  .action-buttons {
-    gap: 5px;
-  }
-
-  .icon-btn {
-    padding: 4px;
-  }
-
-  .popup {
-    padding: 20px;
-    max-width: 800px;
-    box-shadow: 0px 4px 10px rgba(0, 0, 0, 0.3);
-  }
-
-  .popup-content {
-    padding: 20px;
-  }
-
-  .close-popup {
-    top: 20px;
-    right: 20px;
-    width: 36px;
-    height: 36px;
-    font-size: 18px;
-  }
-
-  .comments-title {
-    font-size: 18px;
-    margin-bottom: 15px;
-  }
-
-  .comments-container {
-    max-width: 600px;
-  }
-
-  .comments-list {
-    max-height: 300px;
-    margin-bottom: 20px;
-  }
-
-  .comment-card {
-    padding: 12px;
-    margin-bottom: 10px;
-    border-radius: 8px;
-  }
-
-  .comment-header {
-    margin-bottom: 8px;
-  }
-
-  .comment-author {
-    font-size: 14px;
-  }
-
-  .comment-datetime {
-    font-size: 12px;
-  }
-
-  .comment-text {
-    font-size: 13px;
-  }
-
-  .no-comments, .no-images {
-    margin: 20px 0;
-  }
-
-  .add-comment-section {
-    gap: 10px;
-  }
-
-  .author-input,
-  .comment-input {
-    padding: 10px;
-    font-size: 14px;
-    border-radius: 6px;
-  }
-
-  .comment-input {
-    min-height: 80px;
-  }
-
-  .add-comment-btn {
-    padding: 10px 20px;
-    font-size: 14px;
-    border-radius: 6px;
-  }
-
-  .image-gallery {
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 15px;
-    max-height: 500px;
-  }
-
-  .image-item h4 {
-    font-size: 12px;
-    margin: 5px 0;
-  }
-
-  .error-box,
-  .loading-box {
-    padding: 10px;
-    font-size: 14px;
-  }
-}
-
-@media (max-width: 480px) {
-
-  .controls-toolbar {
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-
-  .controls-filters {
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-
-  .date-input,
-  .search-input {
-    font-size: 12px;
-    max-width: 150px;
-  }
-
-  .pipeline-table th,
-  .pipeline-table td {
-    padding: 4px 6px;
-  }
-
-  .custom-progress-bar {
-    width: 60px;
-  }
-
-  .unit-controls {
-    width: 100%; /* Already takes full width on mobile */
-    margin-top: 8px;
-  }
-
-  .unit-checkboxes {
-    grid-template-columns: repeat(4, 1fr);
-    gap: 5px;
-  }
-
-  .unit-checkbox {
-    font-size: 11px;
-  }
-}
+/* ---------------------------------------------------------------------------
+   Grouped science rows
+   ------------------------------------------------------------------------ */
 
 .group-row {
-  background: #fff;
-  font-weight: 600;
+  background: var(--color-surface);
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background-color var(--transition-base);
 }
+
 .group-row.expanded {
-  background: #fff;
+  background: var(--color-surface);
 }
+
 .group-row:hover {
-  background: #e3eaf2;
+  background: var(--color-surface-accent);
 }
 
 .expanded-row {
-  background: #fff;
-  transition: background 0.2s;
+  background: var(--color-surface);
+  transition: background-color var(--transition-base);
 }
 
 .universal-header {
-  background: #dde6f1;
-  font-weight: bold;
+  background: var(--color-surface-accent-strong);
+  font-weight: var(--font-weight-bold);
+}
+
+.universal-header th {
+  font-weight: var(--font-weight-bold);
 }
 
 .group-col {
-  font-weight: 600;
-  border-right: 1px solid #e0e0e0;
+  font-weight: var(--font-weight-semibold);
+  border-right: 1px solid var(--color-border-subtle);
 }
 
 .expanded-col {
-  background: #f9fbfd;
-  border-left: 1px solid #e0e0e0;
+  background: var(--color-surface-nested);
+  border-left: 1px solid var(--color-border-subtle);
 }
 
-.expand-btn {
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 2px 6px;
-  display: flex;
-  align-items: center;
-  font-size: 1.2em;
-  color: #1976d2;
-  transition: color 0.2s;
-}
-.expand-btn:hover {
-  color: #ffffff;
+.group-col,
+.pipeline-row td {
+  font-weight: var(--font-weight-normal);
 }
 
 .compact-table {
   font-size: 0.92em;
-  background: #f9fbfd;
+  background: var(--color-surface-nested);
   border-collapse: collapse;
   width: 100%;
 }
-.compact-table th, .compact-table td {
-  padding: 4px 8px;
-  border: 1px solid #e0e0e0;
-  background: #f9fbfd;
+
+.compact-table th,
+.compact-table td {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-nested);
 }
+
 .compact-table th {
-  background: #e3eaf2;
-  font-weight: 600;
+  background: var(--color-surface-accent);
+  font-weight: var(--font-weight-semibold);
 }
+
 .compact-table tr {
-  transition: background 0.2s;
+  transition: background-color var(--transition-base);
 }
+
 .compact-table tr:hover {
-  background: #e3eaf2;
+  background: var(--color-surface-accent);
 }
 
 /* Science filter grid: 10 equal columns, flush cells (no gap) */
@@ -831,23 +798,27 @@
   padding: 0;
   height: 24px;
   font-size: 0.68rem;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: 1.1;
-  border: 1px solid #dee2e6;
+  border: 1px solid var(--color-border);
   border-radius: 0;
   overflow: hidden;
 }
 
+/* The background is injected per filter from JS; --color-text-on-fill clears
+   4.5:1 against every value getProgressColor can produce. */
 .filter-mini-table td.filter-present {
-  color: #1a1a1a;
+  color: var(--color-text-on-fill);
   background: var(--filter-bg-color, #eaf6e6);
-  border-color: #cfd6dc;
+  border-color: var(--color-border-strong);
 }
 
+/* was #b0b4ba on #f8f9fa - 2.0:1; --color-text-subtle is 4.6:1 and still
+   reads as clearly de-emphasised next to the near-black "present" cells. */
 .filter-mini-table td.filter-absent {
-  color: #b0b4ba;
-  background: #f8f9fa;
-  border-color: #e9ecef;
+  color: var(--color-text-subtle);
+  background: var(--color-surface-muted);
+  border-color: var(--color-border-subtle);
 }
 
 .filter-mini-table td.filter-mini-table-pad {
@@ -856,197 +827,418 @@
   pointer-events: none;
 }
 
-.filter-cell-content {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-height: 0;
-  padding: 0 1px;
-  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
-  font-variant-numeric: tabular-nums;
-}
-
-.universal-header th {
-  font-weight: 700;
-}
-
-.custom-progress-bar {
-  background: #f0f0f0;
-  border-radius: 4px;
-  overflow: hidden;
-  position: relative;
-  height: 18px;
-  min-width: 80px;
-  display: flex;
-  align-items: center;
-}
-.custom-progress-fill {
-  height: 100%;
-  border-radius: 4px;
-  transition: width 0.3s, background-color 0.3s;
-}
-.custom-progress-label {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  font-size: 0.85em;
-  font-weight: 400;
-  z-index: 1;
-}
-
-.group-col, .pipeline-row td {
-  font-weight: 400;
-}
-.science-table th.group-col, .science-table td.group-col {
-  width: 70px;
-}
-.science-table th:nth-child(1), .science-table td:nth-child(1) { /* Date */
-  width: 120px;
-}
-.science-table th:nth-child(2), .science-table td:nth-child(2) { /* Object */
-  width: 70px;
-}
-.science-table th:nth-child(3), .science-table td:nth-child(3) { /* Filters / mini-table */
-  width: auto;
-  min-width: 400px;
-  max-width: 540px;
-  vertical-align: middle;
-}
-.science-table th:nth-child(4), .science-table td:nth-child(4) { /* Warnings */
-  width: 80px;
-}
-.science-table th:nth-child(5), .science-table td:nth-child(5) { /* Errors */
-  width: 80px;
-}
-.science-table th:nth-child(6), .science-table td:nth-child(6) { /* Comments */
-  width: 90px;
-}
-.science-table th:nth-child(7), .science-table td:nth-child(7) { /* Actions */
-  width: 300px;
-}
-.science-table th:nth-child(7), .science-table td:nth-child(8) { /* Actions */
-  width: 20px;
-}
-.science-table .pipeline-row:hover,
-.group-row:hover {
-  background: #f5f5f5;
-}
-
-/* Status badges */
-.masterframe-status-badge {
-  background-color: #28A745;
-  color: white;
-  text-align: center;
-  padding: 4px;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.masterframe-status-badge-exposure {
-  background-color: #28A745;
-  color: white;
-  padding: 4px 8px;
-  border-radius: 4px;
-  text-align: center;
-  cursor: pointer;
-}
-
-/* Warning/Error/Comment indicators */
-.warning-indicator {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-}
-
-.warning-icon {
-  color: #FFA500;
-}
-
-.warning-text {
-  color: #FFA500;
-  font-weight: bold;
-}
-
-.error-indicator {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-}
-
-.error-icon {
-  color: #FF0000;
-}
-
-.error-text {
-  color: #FF0000;
-  font-weight: bold;
-}
-
-.comment-indicator {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-}
-
-.comment-icon-blue {
-  color: #1976D2;
-}
-
-.comment-text-bold {
-  font-weight: bold;
-}
-
-/* Filter mini-table cell styles */
+/* Single merged definition (this used to be declared twice, with the second
+   block silently overriding flex-direction and gap). */
 .filter-cell-content {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 2px;
+  width: 100%;
+  min-height: 0;
+  padding: 0 1px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .filter-cell-row {
   display: grid;
   grid-template-columns: 1fr 2fr 0px;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
 }
 
-.progress-bar-container {
-  position: relative;
-  width: 100%;
-  height: 18px;
-  background: #f0f0f0;
-  border-radius: 5px;
-  overflow: hidden;
+/* Science table column sizing */
+.science-table th.group-col,
+.science-table td.group-col {
+  width: 70px;
 }
 
-.progress-bar-fill {
-  width: var(--progress-width, 0%);
-  height: 100%;
-  background: var(--progress-color, #fffbe6);
-  border-radius: 5px;
-  transition: width 0.3s, background-color 0.3s;
+.science-table th:nth-child(1),
+.science-table td:nth-child(1) { /* Date */
+  width: 120px;
 }
 
-.progress-bar-label {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  font-size: 0.85em;
-  color: #222;
-  font-weight: 400;
-  white-space: nowrap;
+.science-table th:nth-child(2),
+.science-table td:nth-child(2) { /* Object */
+  width: 70px;
+}
+
+.science-table th:nth-child(3),
+.science-table td:nth-child(3) { /* Filters / mini-table */
+  width: auto;
+  min-width: 400px;
+  max-width: 540px;
+  vertical-align: middle;
+}
+
+.science-table th:nth-child(4),
+.science-table td:nth-child(4) { /* Warnings */
+  width: 80px;
+}
+
+.science-table th:nth-child(5),
+.science-table td:nth-child(5) { /* Errors */
+  width: 80px;
+}
+
+.science-table th:nth-child(6),
+.science-table td:nth-child(6) { /* Comments */
+  width: 90px;
+}
+
+.science-table th:nth-child(7),
+.science-table td:nth-child(7) { /* Actions */
+  width: 300px;
+}
+
+.science-table th:nth-child(7),
+.science-table td:nth-child(8) { /* Expand toggle */
+  width: 20px;
+}
+
+.science-table .pipeline-row:hover,
+.group-row:hover {
+  background: var(--color-row-hover);
+}
+
+/* ---------------------------------------------------------------------------
+   Status badges and indicators
+   ---------------------------------------------------------------------------
+   Colour meaning is unchanged (green = available, orange = warning,
+   red = error); only the shade moved far enough to pass AA.
+   ------------------------------------------------------------------------ */
+
+.masterframe-status-badge,
+.masterframe-status-badge-exposure {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px; /* WCAG 2.2 target size */
+  background-color: var(--status-ok-solid); /* white text 5.1:1, was 3.1:1 */
+  color: var(--color-text-inverse);
+  text-align: center;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: background-color var(--transition-base);
+}
+
+.masterframe-status-badge:hover,
+.masterframe-status-badge-exposure:hover {
+  background-color: var(--status-ok-hover);
+}
+
+.masterframe-status-badge:focus-visible,
+.masterframe-status-badge-exposure:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 /* Exposure/filter buttons container */
 .exposure-buttons {
   display: flex;
   justify-content: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+/* Warning / error / comment indicators */
+.warning-indicator,
+.error-indicator,
+.comment-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.warning-indicator:focus-visible,
+.error-indicator:focus-visible,
+.comment-indicator:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* was #FFA500 - 2.0:1 on white; --status-warn-text is 5.2:1 */
+.warning-icon {
+  color: var(--status-warn-text);
+}
+
+.warning-text {
+  color: var(--status-warn-text);
+  font-weight: var(--font-weight-bold);
+}
+
+/* was #FF0000 - 4.0:1 on white; --status-error-text is 5.6:1 */
+.error-icon {
+  color: var(--status-error-text);
+}
+
+.error-text {
+  color: var(--status-error-text);
+  font-weight: var(--font-weight-bold);
+}
+
+.comment-icon-blue {
+  color: var(--color-primary-text);
+}
+
+.comment-text-bold {
+  font-weight: var(--font-weight-bold);
+}
+
+/* ===========================================================================
+   Responsive
+   =========================================================================== */
+
+/* Desktop refinements (mobile-first block kept from the original sheet) */
+@media (min-width: 768px) {
+  .pipeline-container {
+    max-width: 1800px;
+    margin: var(--space-5) auto;
+    padding: var(--space-6);
+    box-shadow: var(--shadow-lg);
+  }
+
+  .header-section {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-5);
+  }
+
+  .pipeline-title {
+    font-size: var(--font-size-2xl);
+    margin-bottom: var(--space-4);
+    padding-top: var(--space-5);
+  }
+
+  .controls-toolbar {
+    flex-wrap: nowrap;
+  }
+
+  .controls-filters {
+    flex-wrap: nowrap;
+    gap: var(--space-4);
+  }
+
+  .date-input,
+  .search-input {
+    font-size: var(--font-size-lg);
+    width: auto;
+  }
+
+  .search-input {
+    max-width: 250px;
+  }
+
+  .unit-controls {
+    gap: var(--space-1) var(--space-4);
+  }
+
+  .unit-checkboxes {
+    gap: 0 var(--space-3);
+    padding: 0;
+  }
+
+  .popup {
+    padding: 20px;
+    max-width: 800px;
+    box-shadow: 0px 4px 10px rgba(0, 0, 0, 0.3);
+  }
+
+  .popup-content {
+    padding: 20px;
+  }
+
+  .close-popup {
+    top: 20px;
+    right: 20px;
+    width: 36px;
+    height: 36px;
+    font-size: 18px;
+  }
+
+  .comments-title {
+    font-size: var(--font-size-2xl);
+    margin-bottom: var(--space-4);
+  }
+
+  .comments-container {
+    max-width: 600px;
+  }
+
+  .comments-list {
+    max-height: 300px;
+    margin-bottom: var(--space-5);
+  }
+
+  .comment-card {
+    padding: var(--space-3);
+    margin-bottom: var(--space-3);
+    border-radius: var(--radius-lg);
+  }
+
+  .comment-author {
+    font-size: var(--font-size-lg);
+  }
+
+  .comment-datetime {
+    font-size: var(--font-size-sm);
+  }
+
+  .comment-text {
+    font-size: var(--font-size-md);
+  }
+
+  .no-comments,
+  .no-images {
+    margin: var(--space-5) 0;
+  }
+
+  .add-comment-section {
+    gap: var(--space-3);
+  }
+
+  .author-input,
+  .comment-input {
+    padding: var(--space-3);
+    font-size: var(--font-size-lg);
+    border-radius: var(--radius-md);
+  }
+
+  .comment-input {
+    min-height: 80px;
+  }
+
+  .add-comment-btn {
+    padding: var(--space-3) var(--space-5);
+    font-size: var(--font-size-lg);
+    border-radius: var(--radius-md);
+  }
+
+  .image-gallery {
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: var(--space-4);
+    max-height: 500px;
+  }
+
+  .image-item h4 {
+    font-size: var(--font-size-sm);
+    margin: var(--space-1) 0;
+  }
+
+  .error-box,
+  .loading-box {
+    padding: var(--space-3);
+    font-size: var(--font-size-lg);
+  }
+}
+
+/* Laptop / small desktop: the science table is very wide, so give the panel
+   its space back and let the toolbar wrap instead of overflowing. */
+@media (max-width: 1280px) {
+  .pipeline-container {
+    margin: var(--space-3) auto;
+    padding: var(--space-4);
+  }
+
+  .controls-toolbar,
+  .controls-filters {
+    flex-wrap: wrap;
+  }
+
+  .pipeline-table th,
+  .pipeline-table td {
+    padding: var(--space-1) var(--space-2);
+  }
+
+  .science-table th:nth-child(7),
+  .science-table td:nth-child(7) {
+    width: auto;
+    min-width: 200px;
+  }
+}
+
+/* Tablet */
+@media (max-width: 900px) {
+  .pipeline-container {
+    margin: var(--space-2);
+    padding: var(--space-3);
+  }
+
+  .header-section {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3);
+    padding-top: 0;
+  }
+
+  .pipeline-title {
+    padding-top: var(--space-3);
+    font-size: var(--font-size-xl);
+  }
+
+  .controls-filters {
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .date-input,
+  .search-input {
+    max-width: none;
+    flex: 1 1 160px;
+  }
+
+  .unit-controls {
+    width: 100%;
+  }
+}
+
+/* Phone */
+@media (max-width: 600px) {
+  .controls-toolbar,
+  .controls-filters {
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
+  .date-input,
+  .search-input {
+    font-size: var(--font-size-md);
+  }
+
+  .pipeline-table th,
+  .pipeline-table td {
+    padding: var(--space-1) var(--space-2);
+  }
+
+  .custom-progress-bar {
+    width: 60px;
+    min-width: 60px;
+  }
+
+  .unit-controls {
+    width: 100%;
+    margin-top: var(--space-2);
+  }
+
+  .unit-checkboxes {
+    gap: var(--space-1);
+  }
+
+  .unit-checkbox {
+    font-size: var(--font-size-xs);
+  }
+
+  .image-gallery {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  }
 }

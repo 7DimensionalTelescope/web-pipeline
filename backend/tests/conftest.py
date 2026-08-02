@@ -1,0 +1,230 @@
+"""Shared pytest fixtures for the 7DT web-pipeline backend.
+
+Two things make this suite runnable both on the observatory hosts and in CI:
+
+1. ``pipeline`` (the reduction pipeline itself) is an internal package that
+   lives at /home/7dt/pipeline and is not published anywhere. If it is not
+   importable we fall back to ``tests/_stub_pipeline``, whose database class
+   raises on construction. Nothing here fakes a database *result*.
+
+2. The production PostgreSQL database is never contacted by default. Tests
+   that genuinely need it are marked ``@pytest.mark.integration`` and are
+   skipped unless ``RUN_INTEGRATION=1`` is set in the environment.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+TESTS_DIR = Path(__file__).resolve().parent
+BACKEND_DIR = TESTS_DIR.parent
+STUB_DIR = TESTS_DIR / "_stub_pipeline"
+REAL_PIPELINE_DIR = Path("/home/7dt/pipeline")
+
+# backend/ must be importable so that `app` and `config` resolve.
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+# Set WEB_PIPELINE_FORCE_STUB=1 on an observatory host to reproduce what CI
+# sees (no internal `pipeline` package, no database).
+FORCE_STUB = os.getenv("WEB_PIPELINE_FORCE_STUB") == "1"
+
+if not FORCE_STUB and REAL_PIPELINE_DIR.is_dir() and str(REAL_PIPELINE_DIR) not in sys.path:
+    sys.path.insert(0, str(REAL_PIPELINE_DIR))
+
+if FORCE_STUB:
+    sys.path.insert(0, str(STUB_DIR))
+    import pipeline  # noqa: F401
+
+    PIPELINE_IS_STUB = True
+else:
+    try:  # pragma: no cover - depends on the host
+        import pipeline  # noqa: F401
+
+        PIPELINE_IS_STUB = getattr(pipeline, "STUB", False)
+    except Exception:  # ImportError, or a broken partial install
+        sys.path.insert(0, str(STUB_DIR))
+        import pipeline  # noqa: F401
+
+        PIPELINE_IS_STUB = True
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "integration: needs the live PostgreSQL database or the NFS data "
+        "mounts; skipped unless RUN_INTEGRATION=1",
+    )
+
+
+def pytest_report_header(config):
+    return (
+        f"pipeline package: {'STUB (tests/_stub_pipeline)' if PIPELINE_IS_STUB else 'real'}; "
+        f"integration tests: {'enabled' if os.getenv('RUN_INTEGRATION') == '1' else 'skipped'}"
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if os.getenv("RUN_INTEGRATION") == "1":
+        return
+    skip = pytest.mark.skip(reason="needs live DB/NFS; set RUN_INTEGRATION=1 to run")
+    for item in items:
+        if "integration" in item.keywords:
+            item.add_marker(skip)
+
+
+# Values the app factory requires at startup. Real secrets never appear here:
+# these exist so create_app() can build a signed-session app in a test process.
+TEST_ENV = {
+    "SDT_SECRET_KEY": "test-only-signing-key-not-a-real-secret",
+    "SDT_ACCESS_PASSWORD": "test-only-password",
+    # The session cookie is Secure in production; the test client speaks http,
+    # so it would be dropped and every authenticated test would 401.
+    "SDT_SESSION_COOKIE_SECURE": "0",
+}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _test_environment():
+    previous = {k: os.environ.get(k) for k in TEST_ENV}
+    os.environ.update(TEST_ENV)
+    yield
+    for key, value in previous.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
+@pytest.fixture(scope="session")
+def app(_test_environment):
+    from app import create_app
+
+    application = create_app()
+    application.config.update(TESTING=True)
+    return application
+
+
+@pytest.fixture()
+def client(app):
+    return app.test_client()
+
+
+@pytest.fixture()
+def auth_client(app):
+    """A client holding a valid session cookie."""
+    from app.auth import _password_throttle
+
+    client = app.test_client()
+    _password_throttle.reset("127.0.0.1")
+    resp = client.post(
+        "/api/validate-password", json={"password": TEST_ENV["SDT_ACCESS_PASSWORD"]}
+    )
+    assert resp.status_code == 200, resp.data
+    return client
+
+
+@pytest.fixture(autouse=True)
+def _reset_password_throttle():
+    """The throttle is process-global, so leaving hits behind would make later
+    tests fail depending on collection order."""
+    try:
+        from app.auth import _password_throttle
+    except Exception:
+        yield
+        return
+    _password_throttle.reset("127.0.0.1")
+    _password_throttle.reset("unknown")
+    yield
+    _password_throttle.reset("127.0.0.1")
+    _password_throttle.reset("unknown")
+
+
+# ---------------------------------------------------------------------------
+# Patch targets
+#
+# The API handlers were split out of routes.py into app/blueprints/*. Patching
+# is done by name across every module that could hold a reference, so these
+# tests keep working on either layout instead of silently exercising the real
+# database after a move.
+# ---------------------------------------------------------------------------
+
+_DB_MODULES = ("app.blueprints.common", "app.routes")
+_V1_MODULES = ("app.blueprints.qa", "app.routes", "app.database")
+
+
+def _patch_everywhere(monkeypatch, modules, attribute, value):
+    import importlib
+
+    patched = []
+    for name in modules:
+        try:
+            module = importlib.import_module(name)
+        except Exception:
+            continue
+        if hasattr(module, attribute):
+            monkeypatch.setattr(module, attribute, value)
+            patched.append(name)
+    assert patched, (
+        f"no module among {modules} exposes {attribute!r}; the tests would "
+        "otherwise fall through to the production database"
+    )
+    return patched
+
+
+@pytest.fixture()
+def patch_get_db(monkeypatch):
+    """``patch_get_db(handler)`` points every route at ``handler``."""
+
+    def apply(handler):
+        return _patch_everywhere(
+            monkeypatch, _DB_MODULES, "get_db", lambda: handler
+        )
+
+    return apply
+
+
+@pytest.fixture()
+def patch_v1_handler(monkeypatch):
+    """``patch_v1_handler(cls)`` replaces the v1 QA handler class."""
+
+    def apply(handler_cls):
+        return _patch_everywhere(
+            monkeypatch, _V1_MODULES, "DatabaseV1Handler", handler_cls
+        )
+
+    return apply
+
+
+class FakeDB:
+    """Records the arguments the routes hand to the database layer.
+
+    Used instead of the real handler so that route-level contracts can be
+    tested without a database. It deliberately does *not* imitate query
+    semantics -- it only captures the call and returns whatever the test set.
+    """
+
+    def __init__(self, image_qa=None, process_status=None):
+        self.calls = []
+        self._image_qa = [] if image_qa is None else image_qa
+        self._process_status = process_status
+
+    def get_image_qa(self, param=None, **kwargs):
+        self.calls.append(("get_image_qa", param, kwargs))
+        return self._image_qa
+
+    def get_process_status(self, date, **kwargs):
+        self.calls.append(("get_process_status", date, kwargs))
+        return self._process_status
+
+
+@pytest.fixture()
+def fake_db(monkeypatch):
+    """Replace the v2 database handler seen by every route."""
+    db = FakeDB()
+    _patch_everywhere(monkeypatch, _DB_MODULES, "get_db", lambda: db)
+    return db

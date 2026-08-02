@@ -1,0 +1,227 @@
+"""Host / service telemetry: disks, systemd unit state and log tails."""
+
+import glob
+import json
+import os
+import re
+import subprocess
+import time
+
+from flask import Blueprint, current_app, jsonify, request
+
+from ..utils import read_monitored_disks
+
+bp = Blueprint('system', __name__)
+
+
+@bp.route('/api/status', methods=['GET'])
+def get_status():
+    """System status from the host monitor, with the data mounts merged in.
+
+    /opt/system-monitor only tracks the lyman mounts; balmer (where processed
+    data now lives) is measured here so the dashboard shows all of them.
+    """
+    try:
+        with open('/tmp/system_status.json', 'r') as f:
+            status = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        status = {}
+
+    monitored = read_monitored_disks()
+    if monitored:
+        disk = status.get('disk') or {}
+        by_name = {p.get('name'): p for p in disk.get('partitions', []) if isinstance(p, dict)}
+        # Prefer the monitor's numbers where they exist, add the rest.
+        merged = []
+        for part in monitored:
+            existing = by_name.get(part['name'])
+            merged.append({**part, **(existing or {})})
+        disk['partitions'] = merged
+        status['disk'] = disk
+
+    return jsonify(status)
+
+
+@bp.route('/api/filter-definitions', methods=['GET'])
+def get_filter_definitions():
+    """Imaging filter names from pipeline.const.observation (single source of truth for UI)."""
+    try:
+        from pipeline.const.observation import ALL_FILTERS, BROAD_FILTERS
+
+        broad = list(BROAD_FILTERS)
+        all_f = list(ALL_FILTERS)
+        narrow = all_f[: -len(broad)] if len(broad) > 0 else all_f
+        return jsonify(
+            {
+                "all_filters": all_f,
+                "broad_filters": broad,
+                "narrow_and_wide": narrow,
+            }
+        )
+    except Exception as e:
+        current_app.logger.exception("get_filter_definitions")
+        return jsonify({"error": str(e)}), 500
+
+
+_service_status_cache = {"at": 0.0, "value": None}
+
+
+@bp.route('/api/service-status')
+def get_service_status():
+    """
+    Returns the raw status string (e.g. "active", "inactive", "failed", etc.).
+
+    Result is cached briefly so a page full of clients does not fork a
+    systemctl process on every poll.
+    """
+    now = time.monotonic()
+    if _service_status_cache["value"] is not None and now - _service_status_cache["at"] < 5.0:
+        return _service_status_cache["value"]
+
+    status = _probe_service_status()
+    _service_status_cache["at"] = now
+    _service_status_cache["value"] = status
+    return status
+
+
+def _probe_service_status():
+    try:
+        out = subprocess.check_output(
+            ["systemctl", "is-active", 'pipeline-trigger.service'],
+            text=True,
+        ).strip()
+        return out
+    except subprocess.CalledProcessError as e:
+        # Handle different exit codes
+        if e.returncode == 3:
+            return "inactive"  # Service is not running
+        elif e.returncode == 4:
+            return "failed"    # Service failed to start
+        else:
+            return f"unknown ({e.returncode})"
+    except FileNotFoundError:
+        return "systemctl_not_found"
+    except Exception as e:
+        return f"error: {str(e)}"
+
+
+@bp.route('/api/service-log')
+def get_service_log():
+    log_file = '/var/log/pipeline-trigger.log'
+    try:
+        with open(log_file, 'r') as file:
+            lines = file.readlines()
+            # Get only the last 1000 lines
+            content = ''.join(lines[-1000:]) if len(lines) > 1000 else ''.join(lines)
+
+        return jsonify({'type': 'log', 'content': content})  # Return log as plain text
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/pipeline-log')
+def get_pipeline_log():
+    glob_pattern = '/var/log/pipeline/*_monitor_*'
+    log_files = glob.glob(glob_pattern)
+
+    if not log_files:
+        return jsonify({'log_data': []})
+
+    # Filter out debug logs, only keep base logs
+    base_logs = [f for f in log_files if '_debug' not in f]
+
+    if not base_logs:
+        return jsonify({'log_data': []})
+
+    # Get the latest file by modification time
+    latest_file = max(base_logs, key=os.path.getmtime)
+
+    try:
+        with open(latest_file, 'r') as file:
+            content = file.read()
+
+        return jsonify({'type': 'log', 'content': content})  # Return log as plain text
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/inst-log', methods=['GET'])
+def get_instrum_event():
+    """Get changelog events from InstrumEvent directory
+
+    Optional parameter:
+    - unit: Unit number (e.g., '1', '2', etc.). If not provided, returns all units.
+
+    Returns JSON with events containing: unit, date, parts, comment
+    """
+    instrum_event_dir = '/home/7dt/pipeline/pipeline/ref/InstrumEvent'
+    unit = request.args.get('unit')
+
+    def parse_changelog_file(file_path, unit_num):
+        """Parse a changelog file and return list of events with unit info"""
+        events = []
+        try:
+            with open(file_path, 'r') as f:
+                lines = f.readlines()
+                if len(lines) > 0:
+                    # Skip header line (first line: "date\tparts\tcomment")
+                    for line in lines[1:]:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        parts = line.split('\t')
+                        if len(parts) >= 3:
+                            events.append({
+                                'unit': unit_num,
+                                'date': parts[0],
+                                'parts': parts[1],
+                                'comment': parts[2]
+                            })
+                        elif len(parts) == 2:
+                            events.append({
+                                'unit': unit_num,
+                                'date': parts[0],
+                                'parts': parts[1],
+                                'comment': ''
+                            })
+        except Exception as e:
+            print(f"Error parsing file {file_path}: {e}")
+
+        return events
+
+    try:
+        all_events = []
+
+        if unit:
+            # Return only specified unit
+            filename = f'changelog_unit{unit}.txt'
+            file_path = os.path.join(instrum_event_dir, filename)
+
+            if not os.path.exists(file_path):
+                return jsonify({'error': f'Changelog for unit {unit} not found'}), 404
+
+            events = parse_changelog_file(file_path, unit)
+            all_events.extend(events)
+        else:
+            # Return all units
+            changelog_files = glob.glob(os.path.join(instrum_event_dir, 'changelog_unit*.txt'))
+
+            for file_path in sorted(changelog_files):
+                # Extract unit number from filename (e.g., "changelog_unit1.txt" -> "1")
+                filename = os.path.basename(file_path)
+                # Match pattern: changelog_unit(\d+).txt
+                match = re.match(r'changelog_unit(\d+)\.txt', filename)
+                if match:
+                    unit_num = match.group(1)
+                    events = parse_changelog_file(file_path, unit_num)
+                    all_events.extend(events)
+
+        return jsonify({
+            'success': True,
+            'events': all_events
+        })
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500

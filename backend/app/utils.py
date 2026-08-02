@@ -252,8 +252,22 @@ def group_image_qa_with_stats(
         key = [item[filt] for filt in filter_by]
         grouped[tuple(key)].append(item)
 
-    # Convert to regular dict and sort by nightdate
-    grouped_dict = dict(sorted(grouped.items(), key=lambda x: x[0][0] if x[0][0] else datetime.date.min))
+    # Convert to regular dict and sort by nightdate.
+    #
+    # nightdate arrives as either a date or a string depending on the query, and
+    # may be None. Comparing those directly raises
+    # "'<' not supported between instances of 'str' and 'datetime.date'" as soon
+    # as a null nightdate is mixed with real ones, which /api/plot then swallows
+    # into a 500. Sort on a normalised string instead, with missing values first.
+    def _sort_key(item):
+        nightdate = item[0][0]
+        if nightdate is None or nightdate == "":
+            return ""
+        if isinstance(nightdate, (datetime.date, datetime.datetime)):
+            return nightdate.isoformat()
+        return str(nightdate)
+
+    grouped_dict = dict(sorted(grouped.items(), key=_sort_key))
 
     # Calculate statistics for each group
     result = []

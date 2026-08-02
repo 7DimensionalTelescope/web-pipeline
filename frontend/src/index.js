@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
 import App from './App';
+import ErrorBoundary from './components/ErrorBoundary';
 import reportWebVitals from './reportWebVitals';
 import createCache from '@emotion/cache';
 import { CacheProvider } from '@emotion/react';
@@ -14,7 +15,11 @@ const cache = createCache({ key: 'css', nonce });
 const root = ReactDOM.createRoot(document.getElementById('root'));
 root.render(
   <CacheProvider value={cache}>
-    <App />
+    {/* Outermost net: the per-tab boundary inside App handles tab failures,
+        this one keeps a throw in the header/Dashboard from blanking the page. */}
+    <ErrorBoundary label="the dashboard">
+      <App />
+    </ErrorBoundary>
   </CacheProvider>
 );
 

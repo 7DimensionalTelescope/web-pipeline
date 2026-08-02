@@ -1,0 +1,17 @@
+# Test-only dependencies. Install alongside requirements.txt:
+#     pip install -r requirements.txt -r requirements-dev.txt
+-r requirements.txt
+
+pytest>=7.4
+
+# Imported by app/__init__.py, config.py and app/utils.py but missing from
+# requirements.txt, so the app cannot even be imported without them.
+Flask-Mail
+python-dotenv
+numpy
+
+# NOTE: the reduction pipeline itself (`import pipeline`, /home/7dt/pipeline) is
+# an internal, unpublished package and cannot be listed here. When it is absent,
+# tests/conftest.py falls back to tests/_stub_pipeline, whose database class
+# raises on construction -- so no test can silently pass against fake data.
+# Anything that needs the real thing is marked `integration`.

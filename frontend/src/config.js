@@ -29,157 +29,99 @@ export const REFRESH_INTERVALS = {
 };
 
 // QA Parameters Configuration
-// Available parameters organized by data type with type information
+// ---------------------------------------------------------------------------
+// Available parameters organized by data type with type information.
+//
+// The science data types (single / coadd / diff) used to be three
+// hand-maintained copies of the same list, so adding one QA parameter meant
+// editing it in three places - and one copy had already drifted. They are now
+// derived from the single source of truth below; add a parameter once and all
+// three pick it up.
+//
+// The label is always the uppercased column name, so it is derived rather than
+// spelled out a second time.
+const param = (value, type = 'float') => ({
+  value,
+  label: value.toUpperCase(),
+  type,
+});
+
+// Sigma-clipped pixel statistics, reported for every master frame type.
+const CLIP_STATS_PARAMS = [
+  param('clipmed', 'int'),
+  param('clipstd'),
+  param('clipmin', 'int'),
+  param('clipmax', 'int'),
+];
+
+// Every parameter reported for a science frame, in display order.
+const SCIENCE_PARAMS = [
+  param('awincrmn'),
+  param('ellipmn'),
+  param('ezp_auto'),
+  param('pa_align'),
+  param('pa_quad'),
+  param('peeing'),
+  param('ptnof'),
+  param('rotang'),
+  param('rsep_p95'),
+  param('rsep_q2'),
+  param('rsep_rms'),
+  param('isep_p95'),
+  param('isep_q2'),
+  param('i_recall'),
+  param('seeing'),
+  param('seeingsd'),
+  param('seeingmn'),
+  param('skysig'),
+  param('skyval'),
+  param('stdnumb', 'int'),
+  param('ul5_5'),
+  param('unmatch'),
+  param('zp_auto'),
+  param('bin0fwhm'),
+  param('bin1fwhm'),
+  param('bin2fwhm'),
+  param('bin0mad'),
+  param('bin1mad'),
+  param('bin2mad'),
+];
+
+// Parameters that only exist once frames have been combined: PTNOF counts the
+// frames that went into the stack, which is meaningless for a single exposure.
+const STACKED_ONLY_PARAMS = ['ptnof'];
+
+const SINGLE_FRAME_PARAMS = SCIENCE_PARAMS.filter(
+  (p) => !STACKED_ONLY_PARAMS.includes(p.value)
+);
+
 export const parametersByDataTypeV2 = {
-  bias: [
-    { value: 'clipmed', label: 'CLIPMED', type: 'int' },
-    { value: 'clipstd', label: 'CLIPSTD', type: 'float' },
-    { value: 'clipmin', label: 'CLIPMIN', type: 'int' },
-    { value: 'clipmax', label: 'CLIPMAX', type: 'int' },
-  ],
-  dark: [
-    { value: 'clipmed', label: 'CLIPMED', type: 'int' },
-    { value: 'clipstd', label: 'CLIPSTD', type: 'float' },
-    { value: 'clipmin', label: 'CLIPMIN', type: 'int' },
-    { value: 'clipmax', label: 'CLIPMAX', type: 'int' },
-    { value: 'uniform', label: 'UNIFORM', type: 'float' },
-    { value: 'nhotpix', label: 'NHOTPIX', type: 'int' },
-  ],
-  flat: [
-    { value: 'clipmed', label: 'CLIPMED', type: 'int' },
-    { value: 'clipstd', label: 'CLIPSTD', type: 'float' },
-    { value: 'clipmin', label: 'CLIPMIN', type: 'int' },
-    { value: 'clipmax', label: 'CLIPMAX', type: 'int' },
-    { value: 'edgevar', label: 'EDGEVAR', type: 'float' },
-    { value: 'sigmean', label: 'SIGMEAN', type: 'float' },
-  ],
-  single: [
-    { value: 'awincrmn', label: 'AWINCRMN', type: 'float' },
-    { value: 'ellipmn', label: 'ELLIPMN', type: 'float' },
-    { value: 'ezp_auto', label: 'EZP_AUTO', type: 'float' },
-    { value: 'pa_align', label: 'PA_ALIGN', type: 'float' },
-    { value: 'pa_quad', label: 'PA_QUAD', type: 'float' },
-    { value: 'peeing', label: 'PEEING', type: 'float' },
-    { value: 'rotang', label: 'ROTANG', type: 'float' },
-    { value: 'rsep_p95', label: 'RSEP_P95', type: 'float' },
-    { value: 'rsep_q2', label: 'RSEP_Q2', type: 'float' },
-    { value: 'rsep_rms', label: 'RSEP_RMS', type: 'float' },
-    { value: 'isep_p95', label: 'ISEP_P95', type: 'float' },
-    { value: 'isep_q2', label: 'ISEP_Q2', type: 'float' },
-    { value: 'i_recall', label: 'I_RECALL', type: 'float' },
-    { value: 'seeing', label: 'SEEING', type: 'float' },
-    { value: 'seeingsd', label: 'SEEINGSD', type: 'float' },
-    { value: 'seeingmn', label: 'SEEINGMN', type: 'float' },
-    { value: 'skysig', label: 'SKYSIG', type: 'float' },
-    { value: 'skyval', label: 'SKYVAL', type: 'float' },
-    { value: 'stdnumb', label: 'STDNUMB', type: 'int' },
-    { value: 'ul5_5', label: 'UL5_5', type: 'float' },
-    { value: 'unmatch', label: 'UNMATCH', type: 'float' },
-    { value: 'zp_auto', label: 'ZP_AUTO', type: 'float' },
-    { value: 'bin0fwhm', label: 'BIN0FWHM', type: 'float' },
-    { value: 'bin1fwhm', label: 'BIN1FWHM', type: 'float' },
-    { value: 'bin2fwhm', label: 'BIN2FWHM', type: 'float' },
-    { value: 'bin0mad', label: 'BIN0MAD', type: 'float' },
-    { value: 'bin1mad', label: 'BIN1MAD', type: 'float' },
-    { value: 'bin2mad', label: 'BIN2MAD', type: 'float' },
-  ],
-  coadd: [
-    { value: 'awincrmn', label: 'AWINCRMN', type: 'float' },
-    { value: 'ellipmn', label: 'ELLIPMN', type: 'float' },
-    { value: 'ezp_auto', label: 'EZP_AUTO', type: 'float' },
-    { value: 'pa_align', label: 'PA_ALIGN', type: 'float' },
-    { value: 'pa_quad', label: 'PA_QUAD', type: 'float' },
-    { value: 'peeing', label: 'PEEING', type: 'float' },
-    { value: 'ptnof', label: 'PTNOF', type: 'float' },
-    { value: 'rotang', label: 'ROTANG', type: 'float' },
-    { value: 'rsep_p95', label: 'RSEP_P95', type: 'float' },
-    { value: 'rsep_q2', label: 'RSEP_Q2', type: 'float' },
-    { value: 'rsep_rms', label: 'RSEP_RMS', type: 'float' },
-    { value: 'isep_p95', label: 'ISEP_P95', type: 'float' },
-    { value: 'isep_q2', label: 'ISEP_Q2', type: 'float' },
-    { value: 'i_recall', label: 'I_RECALL', type: 'float' },
-    { value: 'seeing', label: 'SEEING', type: 'float' },
-    { value: 'seeingsd', label: 'SEEINGSD', type: 'float' },
-    { value: 'seeingmn', label: 'SEEINGMN', type: 'float' },
-    { value: 'skysig', label: 'SKYSIG', type: 'float' },
-    { value: 'skyval', label: 'SKYVAL', type: 'float' },
-    { value: 'stdnumb', label: 'STDNUMB', type: 'int' },
-    { value: 'ul5_5', label: 'UL5_5', type: 'float' },
-    { value: 'unmatch', label: 'UNMATCH', type: 'float' },
-    { value: 'zp_auto', label: 'ZP_AUTO', type: 'float' },
-    { value: 'bin0fwhm', label: 'BIN0FWHM', type: 'float' },
-    { value: 'bin1fwhm', label: 'BIN1FWHM', type: 'float' },
-    { value: 'bin2fwhm', label: 'BIN2FWHM', type: 'float' },
-    { value: 'bin0mad', label: 'BIN0MAD', type: 'float' },
-    { value: 'bin1mad', label: 'BIN1MAD', type: 'float' },
-    { value: 'bin2mad', label: 'BIN2MAD', type: 'float' },
-  ],
-  diff: [
-    { value: 'awincrmn', label: 'AWINCRMN', type: 'float' },
-    { value: 'ellipmn', label: 'ELLIPMN', type: 'float' },
-    { value: 'ezp_auto', label: 'EZP_AUTO', type: 'float' },
-    { value: 'pa_align', label: 'PA_ALIGN', type: 'float' },
-    { value: 'pa_quad', label: 'PA_QUAD', type: 'float' },
-    { value: 'peeing', label: 'PEEING', type: 'float' },
-    { value: 'ptnof', label: 'PTNOF', type: 'float' },
-    { value: 'rotang', label: 'ROTANG', type: 'float' },
-    { value: 'rsep_p95', label: 'RSEP_P95', type: 'float' },
-    { value: 'rsep_q2', label: 'RSEP_Q2', type: 'float' },
-    { value: 'rsep_rms', label: 'RSEP_RMS', type: 'float' },
-    { value: 'isep_p95', label: 'ISEP_P95', type: 'float' },
-    { value: 'isep_q2', label: 'ISEP_Q2', type: 'float' },
-    { value: 'i_recall', label: 'I_RECALL', type: 'float' },
-    { value: 'seeing', label: 'SEEING', type: 'float' },
-    { value: 'seeingsd', label: 'SEEINGSD', type: 'float' },
-    { value: 'seeingmn', label: 'SEEINGMN', type: 'float' },
-    { value: 'skysig', label: 'SKYSIG', type: 'float' },
-    { value: 'skyval', label: 'SKYVAL', type: 'float' },
-    { value: 'stdnumb', label: 'STDNUMB', type: 'int' },
-    { value: 'ul5_5', label: 'UL5_5', type: 'float' },
-    { value: 'unmatch', label: 'UNMATCH', type: 'float' },
-    { value: 'zp_auto', label: 'ZP_AUTO', type: 'float' },
-    { value: 'bin0fwhm', label: 'BIN0FWHM', type: 'float' },
-    { value: 'bin1fwhm', label: 'BIN1FWHM', type: 'float' },
-    { value: 'bin2fwhm', label: 'BIN2FWHM', type: 'float' },
-    { value: 'bin0mad', label: 'BIN0MAD', type: 'float' },
-    { value: 'bin1mad', label: 'BIN1MAD', type: 'float' },
-    { value: 'bin2mad', label: 'BIN2MAD', type: 'float' },
-  ]
+  bias: CLIP_STATS_PARAMS,
+  dark: [...CLIP_STATS_PARAMS, param('uniform'), param('nhotpix', 'int')],
+  flat: [...CLIP_STATS_PARAMS, param('edgevar'), param('sigmean')],
+  single: SINGLE_FRAME_PARAMS,
+  coadd: SCIENCE_PARAMS,
+  diff: SCIENCE_PARAMS,
 };
+
+// The legacy (v1) pipeline reported the same short list for all three science
+// data types.
+const SCIENCE_PARAMS_V1 = [
+  param('seeing'),
+  param('zp'),
+  param('ul5'),
+  param('astro_rms'),
+  param('ellip'),
+  param('elon'),
+  param('skysig'),
+  param('skyval'),
+];
 
 export const parametersByDataTypeV1 = {
-  single: [
-    { value: 'seeing', label: 'SEEING', type: 'float' },
-    { value: 'zp', label: 'ZP', type: 'float' },
-    { value: 'ul5', label: 'UL5', type: 'float' },
-    { value: 'astro_rms', label: 'ASTRO_RMS', type: 'float' },
-    { value: 'ellip', label: 'ELLIP', type: 'float' },
-    { value: 'elon', label: 'ELON', type: 'float' },
-    { value: 'skysig', label: 'SKYSIG', type: 'float' },
-    { value: 'skyval', label: 'SKYVAL', type: 'float' },
-  ],
-  coadd: [
-    { value: 'seeing', label: 'SEEING', type: 'float' },
-    { value: 'zp', label: 'ZP', type: 'float' },
-    { value: 'ul5', label: 'UL5', type: 'float' },
-    { value: 'astro_rms', label: 'ASTRO_RMS', type: 'float' },
-    { value: 'ellip', label: 'ELLIP', type: 'float' },
-    { value: 'elon', label: 'ELON', type: 'float' },
-    { value: 'skysig', label: 'SKYSIG', type: 'float' },
-    { value: 'skyval', label: 'SKYVAL', type: 'float' },
-  ],
-  diff: [
-    { value: 'seeing', label: 'SEEING', type: 'float' },
-    { value: 'zp', label: 'ZP', type: 'float' },
-    { value: 'ul5', label: 'UL5', type: 'float' },
-    { value: 'astro_rms', label: 'ASTRO_RMS', type: 'float' },
-    { value: 'ellip', label: 'ELLIP', type: 'float' },
-    { value: 'elon', label: 'ELON', type: 'float' },
-    { value: 'skysig', label: 'SKYSIG', type: 'float' },
-    { value: 'skyval', label: 'SKYVAL', type: 'float' },
-  ]
+  single: SCIENCE_PARAMS_V1,
+  coadd: SCIENCE_PARAMS_V1,
+  diff: SCIENCE_PARAMS_V1,
 };
-
 
 // Data type options for QA component
 export const dataTypeOptions = [

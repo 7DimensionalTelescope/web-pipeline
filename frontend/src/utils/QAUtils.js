@@ -44,36 +44,53 @@ export const extractUnitNumber = (unitStr) => {
   return numMatch ? String(Number(numMatch[0])) : null;
 };
 
-export const getPartColor = (part) => {
-  const colorMap = {
-    'cam': '#d62728',
-    'fw': '#ff7f0e',
-    'mount': '#2ca02c',
-    'mirror': '#9467bd',
-    'motor': '#8c564b',
-    'focuser': '#e377c2',
-    'filt_config': '#7f7f7f'
-  };
-  return colorMap[part] || '#17becf';
+// Built once at module scope: this used to allocate a fresh object on every
+// call, and it is called once per instrument-log part per render.
+const PART_COLORS = {
+  'cam': '#d62728',
+  'fw': '#ff7f0e',
+  'mount': '#2ca02c',
+  'mirror': '#9467bd',
+  'motor': '#8c564b',
+  'focuser': '#e377c2',
+  'filt_config': '#7f7f7f'
 };
 
-// Data filtering utilities
+export const getPartColor = (part) => PART_COLORS[part] || '#17becf';
+
+// Data types that carry a filter / an object column
+const HAS_FILTER = new Set(['flat', 'single', 'coadd', 'diff']);
+const HAS_OBJECT = new Set(['single', 'coadd', 'diff']);
+
+// The cache key for one fetched plot series. Defined here so QA.js and
+// Plotting.js cannot drift apart on the format again - they previously built
+// this string independently and one of them omitted the date range.
+export const makeDataKey = (dataType, parameter, dateMin, dateMax, version) =>
+  `${dataType}_${parameter}_${dateMin || ''}_${dateMax || ''}_${version}`;
+
+// Data filtering utilities.
+// One pass with Set lookups instead of up to three passes with
+// Array.includes(): a 32k-row flat query against ~20 selected units was
+// 32k x 20 string comparisons per chart rebuild.
 export const filterDataBySelections = (data, dataType, units, filters, objects) => {
-  let filtered = data;
-  
-  if (units.length > 0) {
-    filtered = filtered.filter(entry => units.includes(entry.unit));
-  }
-  
-  if (filters.length > 0 && (dataType === 'flat' || dataType === 'single' || dataType === 'coadd' || dataType === 'diff')) {
-    filtered = filtered.filter(entry => filters.includes(entry.filter));
-  }
-  
-  if (objects.length > 0 && (dataType === 'single' || dataType === 'coadd' || dataType === 'diff')) {
-    filtered = filtered.filter(entry => objects.includes(entry.object));
-  }
-  
-  return filtered;
+  if (!Array.isArray(data) || data.length === 0) return data || [];
+
+  const unitSet = units && units.length > 0 ? new Set(units) : null;
+  const filterSet = filters && filters.length > 0 && HAS_FILTER.has(dataType)
+    ? new Set(filters)
+    : null;
+  const objectSet = objects && objects.length > 0 && HAS_OBJECT.has(dataType)
+    ? new Set(objects)
+    : null;
+
+  // Nothing selected: hand back the same array, as before.
+  if (!unitSet && !filterSet && !objectSet) return data;
+
+  return data.filter(entry =>
+    (!unitSet || unitSet.has(entry.unit)) &&
+    (!filterSet || filterSet.has(entry.filter)) &&
+    (!objectSet || objectSet.has(entry.object))
+  );
 };
 
 // Get date field based on data type
@@ -88,16 +105,35 @@ export const getDateField = (entry, dataType) => {
   return null;
 };
 
-// Format date for chart
+// Sort key for a row. Date.parse avoids allocating two Date objects per
+// comparison inside sort(); NaN is normalised to 0 so the ordering of
+// unparseable dates is at least deterministic.
+export const getEntryTimestamp = (entry, dataType) => {
+  const dateField = getDateField(entry, dataType);
+  if (!dateField) return 0;
+  const t = Date.parse(dateField);
+  return Number.isNaN(t) ? 0 : t;
+};
+
+// Format date for chart.
+// The datetime branch returns a numeric epoch timestamp rather than an ISO
+// string: the Chart.js time scale feeds every string x through date-fns
+// parseISO on each parse, which for a 30k-point series is 30k full date
+// parses. A number is the same instant (`new Date(s).toISOString()` and
+// `.getTime()` describe the same moment) and skips the parser entirely.
+// The date-only branch deliberately keeps returning a 'YYYY-MM-DD' string:
+// parseISO reads a bare date as *local* midnight while Date.parse reads it as
+// UTC midnight, so converting it would silently shift those points by the
+// browser's UTC offset.
 export const formatChartDate = (dateField, dataType) => {
   if (!dateField) return new Date().toISOString().slice(0, 10);
   // New structure uses nightdate which is a date, not datetime
   // For single/coadd/diff, check if it's datetime or date
   if (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') {
-    // If dateField contains time (has 'T' or space with time), return full ISO string
+    // If dateField contains time (has 'T' or space with time), use the exact instant
     const dateStr = String(dateField);
     if (dateStr.includes('T') || (dateStr.includes(' ') && dateStr.length > 10)) {
-      return new Date(dateField).toISOString();
+      return new Date(dateField).getTime();
     }
   }
   return new Date(dateField).toISOString().slice(0, 10);
@@ -128,6 +164,45 @@ export const getParameterValue = (entry, parameter) => {
 // ============================================================================
 // Data transformation utilities
 // ============================================================================
+
+// Sort rows in place, oldest first. Decorate-sort-undecorate so each row's
+// date is parsed exactly once instead of twice per comparison.
+const sortRowsByDate = (entries, dataType) => {
+  const n = entries.length;
+  if (n < 2) return entries;
+  const decorated = new Array(n);
+  for (let i = 0; i < n; i++) {
+    decorated[i] = { t: getEntryTimestamp(entries[i], dataType), row: entries[i] };
+  }
+  decorated.sort((a, b) => a.t - b.t);
+  for (let i = 0; i < n; i++) {
+    entries[i] = decorated[i].row;
+  }
+  return entries;
+};
+
+// Build the label -> colour map shared by the line and box-plot transforms.
+// `scopeRows` are the rows the series were built from; `allRows` is the full
+// unfiltered response, used so a unit keeps its colour when the user
+// deselects some of the others.
+const buildColorMap = (scopeRows, allRows, useUnitFilterColors) => {
+  const colorMap = {};
+  const keys = new Set();
+  if (useUnitFilterColors) {
+    for (const entry of scopeRows) {
+      keys.add(`${entry.unit || 'Unknown'}|${entry.filter || ''}`);
+    }
+  } else {
+    for (const entry of allRows) {
+      if (entry.unit) keys.add(entry.unit);
+    }
+  }
+  const sorted = Array.from(keys).sort();
+  for (let i = 0; i < sorted.length; i++) {
+    colorMap[sorted[i]] = TABLEAU_20[i % TABLEAU_20.length];
+  }
+  return colorMap;
+};
 
 // Helper function to group data by series (shared by line charts and box plots)
 const groupDataBySeries = (filteredData, dataType) => {
@@ -171,8 +246,16 @@ const groupDataBySeries = (filteredData, dataType) => {
         label = firstEntry.unit || 'Unknown';
       }
       
-      if (!groupedData[label]) groupedData[label] = [];
-      groupedData[label].push(...entries);
+      // Append one by one: `push(...entries)` spreads the whole group onto the
+      // call stack and throws RangeError once a group gets large enough, which
+      // is reachable here (a single flat query returns >32k rows).
+      let target = groupedData[label];
+      if (!target) {
+        target = groupedData[label] = [];
+      }
+      for (let i = 0; i < entries.length; i++) {
+        target.push(entries[i]);
+      }
     });
   } else {
     filteredData.forEach(entry => {
@@ -213,34 +296,11 @@ export const transformChartData = (dataSource, plot, getParametersForDataType) =
   const numGroups = Object.keys(groupedData).length;
   const useUnitFilterColors = (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') && numGroups <= 20;
 
-  let colorMap = {};
-  if (useUnitFilterColors) {
-    // Create color map based on unit/filter combinations
-    const unitFilterCombos = new Set();
-    filteredData.forEach(entry => {
-      const unit = entry.unit || 'Unknown';
-      const filter = entry.filter || '';
-      unitFilterCombos.add(`${unit}|${filter}`);
-    });
-    const sortedCombos = Array.from(unitFilterCombos).sort();
-    sortedCombos.forEach((combo, idx) => {
-      colorMap[combo] = TABLEAU_20[idx % TABLEAU_20.length];
-    });
-  } else {
-    // Use unit-based color mapping for consistency
-    const allUnitsSet = new Set();
-    dataSource.forEach(entry => {
-      if (entry.unit) allUnitsSet.add(entry.unit);
-    });
-    const allUnitsSorted = Array.from(allUnitsSet).sort();
-    allUnitsSorted.forEach((unit, idx) => {
-      colorMap[unit] = TABLEAU_20[idx % TABLEAU_20.length];
-    });
-  }
+  const colorMap = buildColorMap(filteredData, dataSource, useUnitFilterColors);
 
   // For non-single/coadd/diff data, sort keys by unit to match Overview.js color assignment
   const sortedKeys = (dataType === 'single' || dataType === 'coadd' || dataType === 'diff')
-    ? Object.keys(groupedData) 
+    ? Object.keys(groupedData)
     : Object.keys(groupedData).sort();
 
   // Create datasets
@@ -250,7 +310,7 @@ export const transformChartData = (dataSource, plot, getParametersForDataType) =
     const firstEntry = entries[0];
     const unit = firstEntry?.unit || null;
     const filter = firstEntry?.filter || '';
-    
+
     // Determine color based on mapping strategy
     let color;
     if (useUnitFilterColors) {
@@ -259,39 +319,38 @@ export const transformChartData = (dataSource, plot, getParametersForDataType) =
     } else {
       color = unit ? (colorMap[unit] || TABLEAU_20[idx % TABLEAU_20.length]) : TABLEAU_20[idx % TABLEAU_20.length];
     }
-    
-    // Sort by date
-    entries.sort((a, b) => {
-      const dateA = new Date(getDateField(a, dataType) || 0);
-      const dateB = new Date(getDateField(b, dataType) || 0);
-      return dateA - dateB;
-    });
 
-    const data = entries
-      .map(entry => {
-        const { y, std } = getParameterValue(entry, parameter);
-        const dateField = getDateField(entry, dataType);
-        if (y === null || Number.isNaN(y)) {
-          return null;
-        }
-        return {
-          x: formatChartDate(dateField, dataType),
-          y,
-          yMin: y - std,
-          yMax: y + std,
-          std,
-          unit: entry.unit || '',
-          filter: entry.filter || '',
-          object: entry.object || '',
-          nightdate: entry.nightdate || '',
-          date_obs: entry.date_obs || '',
-          image_name: entry.image_name || entry.filename || '',
-          sanity: entry.sanity,
-        };
-      })
-      .filter(Boolean);
+    // Sort by date. Decorate with a numeric key first: the old comparator
+    // allocated two Date objects per comparison, i.e. ~O(n log n) Dates for a
+    // series that can hold tens of thousands of rows.
+    sortRowsByDate(entries, dataType);
 
-    const hasErrorBars = data.some(point => point.std > 0);
+    // Single pass: build the point, its marker style and the error-bar flag
+    // together instead of map -> filter -> some -> map (four passes).
+    const data = [];
+    const pointStyle = [];
+    let hasErrorBars = false;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      const { y, std } = getParameterValue(entry, parameter);
+      if (y === null || Number.isNaN(y)) continue;
+      if (std > 0) hasErrorBars = true;
+      data.push({
+        x: formatChartDate(getDateField(entry, dataType), dataType),
+        y,
+        yMin: y - std,
+        yMax: y + std,
+        std,
+        unit: entry.unit || '',
+        filter: entry.filter || '',
+        object: entry.object || '',
+        nightdate: entry.nightdate || '',
+        date_obs: entry.date_obs || '',
+        image_name: entry.image_name || entry.filename || '',
+        sanity: entry.sanity,
+      });
+      pointStyle.push(entry.sanity === false ? 'crossRot' : 'circle');
+    }
 
     return {
       label,
@@ -307,7 +366,7 @@ export const transformChartData = (dataSource, plot, getParametersForDataType) =
       pointHoverRadius: 6,
       pointBackgroundColor: color,
       pointBorderColor: color,
-      pointStyle: data.map(point => point.sanity === false ? 'crossRot' : 'circle'),
+      pointStyle,
     };
   });
 
@@ -349,11 +408,19 @@ export const transformHistogramData = (dataSource, plot, getParametersForDataTyp
   const paramInfo = getParametersForDataType(dataType).find(p => p.value === parameter);
   const isInteger = paramInfo?.type === 'int';
 
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  // Sort once up front: the percentile statistics need it anyway, and taking
+  // min/max off the ends avoids `Math.min(...values)`, which spreads every
+  // value onto the call stack and throws RangeError on a large series.
+  const sortedValues = [...values].sort((a, b) => a - b);
+  const min = sortedValues[0];
+  const max = sortedValues[sortedValues.length - 1];
   const binCount = Math.min(20, Math.ceil(Math.sqrt(values.length)));
-  const binWidth = (max - min) / binCount;
-  
+  // A parameter whose values are all identical gives a zero-width bin, which
+  // used to produce a NaN bin index and throw while filling the bins.
+  const spread = (max - min) / binCount;
+  const binWidth = spread > 0 ? spread : 1;
+
+
   const bins = Array(binCount).fill(0).map((_, i) => {
     const binMin = min + i * binWidth;
     const binMax = min + (i + 1) * binWidth;
@@ -370,7 +437,6 @@ export const transformHistogramData = (dataSource, plot, getParametersForDataTyp
   });
 
   // Calculate statistics
-  const sortedValues = [...values].sort((a, b) => a - b);
   const n = sortedValues.length;
   
   // Mean
@@ -467,30 +533,7 @@ export const transformBoxPlotData = (dataSource, plot, getParametersForDataType)
   const numGroups = Object.keys(groupedData).length;
   const useUnitFilterColors = (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') && numGroups <= 20;
 
-  let colorMap = {};
-  if (useUnitFilterColors) {
-    // Create color map based on unit/filter combinations
-    const unitFilterCombos = new Set();
-    boxPlotEntries.forEach(entry => {
-      const unit = entry.unit || 'Unknown';
-      const filter = entry.filter || '';
-      unitFilterCombos.add(`${unit}|${filter}`);
-    });
-    const sortedCombos = Array.from(unitFilterCombos).sort();
-    sortedCombos.forEach((combo, idx) => {
-      colorMap[combo] = TABLEAU_20[idx % TABLEAU_20.length];
-    });
-  } else {
-    // Use unit-based color mapping for consistency
-    const allUnitsSet = new Set();
-    dataSource.forEach(entry => {
-      if (entry.unit) allUnitsSet.add(entry.unit);
-    });
-    const allUnitsSorted = Array.from(allUnitsSet).sort();
-    allUnitsSorted.forEach((unit, idx) => {
-      colorMap[unit] = TABLEAU_20[idx % TABLEAU_20.length];
-    });
-  }
+  const colorMap = buildColorMap(boxPlotEntries, dataSource, useUnitFilterColors);
 
   // For non-single/coadd/diff data, sort keys by unit to match Overview.js color assignment
   const sortedKeys = (dataType === 'single' || dataType === 'coadd' || dataType === 'diff')
@@ -515,25 +558,22 @@ export const transformBoxPlotData = (dataSource, plot, getParametersForDataType)
       color = unit ? (colorMap[unit] || TABLEAU_20[idx % TABLEAU_20.length]) : TABLEAU_20[idx % TABLEAU_20.length];
     }
     
-    // Sort by date
-    entries.sort((a, b) => {
-      const dateA = new Date(getDateField(a, dataType) || 0);
-      const dateB = new Date(getDateField(b, dataType) || 0);
-      return dateA - dateB;
-    });
+    // Sort by date (one date parse per row rather than two per comparison)
+    sortRowsByDate(entries, dataType);
 
-    // Convert each entry to line chart data point with error bars
-    const data = entries.map(entry => {
+    // Build the box (q1-q3) and whisker (min-max) point arrays in a single
+    // pass. The old code materialised a third, intermediate array of the same
+    // full-width point objects and then copied it twice.
+    const boxData = [];
+    const whiskerData = [];
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
       // Get date field and convert to timestamp for time scale
       const dateField = getDateField(entry, dataType);
-      if (!dateField) {
-        return null;
-      }
-      
+      if (!dateField) continue;
+
       const timestamp = new Date(dateField).getTime();
-      if (isNaN(timestamp)) {
-        return null;
-      }
+      if (isNaN(timestamp)) continue;
 
       // Extract box plot statistics
       const min = entry.min;
@@ -542,69 +582,54 @@ export const transformBoxPlotData = (dataSource, plot, getParametersForDataType)
       const max = entry.max;
       const median = entry.median != null ? entry.median : (q1 + q3) / 2;
 
-      // Use median as y value, min-max as error bars
-      // Error bars: yMin = min, yMax = max
-      return {
-        x: formatChartDate(dateField, dataType),
+      const x = formatChartDate(dateField, dataType);
+      const entryUnit = entry.unit || '';
+      const entryFilter = entry.filter || '';
+      const object = entry.object || '';
+      const nightdate = entry.nightdate || '';
+      const date_obs = entry.date_obs || '';
+      const image_name = entry.image_name || entry.filename || '';
+
+      boxData.push({
+        x,
         y: median,
-        yMin: min,
-        yMax: max,
-        std: (max - min) / 2, // For error bar display
+        yMin: q1,
+        yMax: q3,
+        std: (q3 - q1) / 2,
         q1,
         q3,
         min,
         max,
         median,
-        unit: entry.unit || '',
-        filter: entry.filter || '',
-        object: entry.object || '',
-        nightdate: entry.nightdate || '',
-        date_obs: entry.date_obs || '',
-        image_name: entry.image_name || entry.filename || ''
-      };
-    }).filter(d => d !== null); // Remove null entries
+        unit: entryUnit,
+        filter: entryFilter,
+        object,
+        nightdate,
+        date_obs,
+        image_name
+      });
 
-    if (data.length > 0) {
-      // Create box (q1-q3) dataset
-      const boxData = data.map(d => ({
-        x: d.x,
-        y: d.median,
-        yMin: d.q1,
-        yMax: d.q3,
-        std: (d.q3 - d.q1) / 2,
-        q1: d.q1,
-        q3: d.q3,
-        min: d.min,
-        max: d.max,
-        median: d.median,
-        unit: d.unit,
-        filter: d.filter,
-        object: d.object,
-        nightdate: d.nightdate,
-        date_obs: d.date_obs,
-        image_name: d.image_name
-      }));
+      whiskerData.push({
+        x,
+        y: median,
+        yMin: min,
+        yMax: max,
+        std: (max - min) / 2,
+        q1,
+        q3,
+        min,
+        max,
+        median,
+        unit: entryUnit,
+        filter: entryFilter,
+        object,
+        nightdate,
+        date_obs,
+        image_name
+      });
+    }
 
-      // Create whiskers (min-max) dataset
-      const whiskerData = data.map(d => ({
-        x: d.x,
-        y: d.median,
-        yMin: d.min,
-        yMax: d.max,
-        std: (d.max - d.min) / 2,
-        q1: d.q1,
-        q3: d.q3,
-        min: d.min,
-        max: d.max,
-        median: d.median,
-        unit: d.unit,
-        filter: d.filter,
-        object: d.object,
-        nightdate: d.nightdate,
-        date_obs: d.date_obs,
-        image_name: d.image_name
-      }));
-
+    if (whiskerData.length > 0) {
       // Box (q1-q3) - thicker, more visible, hidden from legend
       datasets.push({
         label: '', // Empty label to avoid creating legend entry

@@ -61,6 +61,8 @@ cover/
 
 # Django stuff:
 *.log
+*.log.*
+*.log.old
 local_settings.py
 db.sqlite3
 
@@ -118,3 +120,17 @@ dmypy.json
 
 # VS Code
 .vscode/
+
+# Editor / vim swap files
+*.swp
+*.swo
+*.swn
+*~
+
+# Scratch notebooks (large, committed by accident)
+test.ipynb
+
+# CRA build config must stay tracked despite the blanket .env rule above.
+# Nothing in a CRA .env is secret -- REACT_APP_* vars are inlined into the
+# public bundle at build time -- so this file belongs in the repo.
+!frontend/.env

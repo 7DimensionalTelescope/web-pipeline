@@ -1,135 +1,191 @@
-/* QA Component Styles - Consistent with existing design */
+/* ===========================================================================
+   QA plots
+   ---------------------------------------------------------------------------
+   QA.js also imports PipelineTable.css; panel, table and popup chrome come
+   from there. Buttons here follow the shared button recipe: same padding
+   rhythm, radius, weight and focus ring, differing only in intent colour.
+   =========================================================================== */
 
 .qa-container {
-  max-width: 100%;
-  width: 100%;
-  margin: 10px;
-  padding: 15px;
-  border: 1px solid #ddd;
-  border-radius: 10px;
-  background-color: #ffffff;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
   box-sizing: border-box;
+  /* width:100% plus a margin used to overflow the viewport by 20px, which is
+     what made the page itself scroll sideways. */
+  width: auto;
+  max-width: 100%;
+  margin: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-md);
   overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 
 .qa-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 20px;
-  padding-bottom: 15px;
-  border-bottom: 1px solid #e0e0e0;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .qa-title {
-  font-size: 18px;
-  font-weight: bold;
-  color: #333;
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
   margin: 0;
 }
 
+/* ---------------------------------------------------------------------------
+   Buttons
+   ------------------------------------------------------------------------ */
+
+.add-plot-btn,
+.export-csv-btn,
+.remove-plot-btn,
+.select-all-btn,
+.export-pdf-btn,
+.apply-date-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: var(--hit-min);
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius-md);
+  color: var(--color-text-inverse);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--transition-base), transform var(--transition-fast);
+}
+
+.add-plot-btn:active,
+.export-csv-btn:active,
+.remove-plot-btn:active,
+.select-all-btn:active,
+.export-pdf-btn:active,
+.apply-date-btn:active {
+  transform: scale(0.98);
+}
+
+.add-plot-btn:focus-visible,
+.export-csv-btn:focus-visible,
+.remove-plot-btn:focus-visible,
+.select-all-btn:focus-visible,
+.export-pdf-btn:focus-visible,
+.apply-date-btn:focus-visible,
+.detailed-selection-toggle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* Primary actions */
+.add-plot-btn,
+.export-csv-btn,
+.apply-date-btn {
+  background: var(--color-primary);
+}
+
+.add-plot-btn:hover,
+.export-csv-btn:hover,
+.apply-date-btn:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+
 .add-plot-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: #1976D2;
-  color: white;
-  border: none;
-  padding: 8px 16px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 500;
-  transition: background-color 0.2s ease, transform 0.1s ease;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-lg);
 }
 
-.add-plot-btn:hover {
-  background: #1565C0;
+.apply-date-btn {
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-lg);
+  flex-shrink: 0;
 }
 
-.add-plot-btn:active {
-  transform: scale(0.98);
+.apply-date-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
-.export-csv-btn {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  background: #1976D2;
-  color: white;
-  border: none;
-  padding: 6px 12px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  transition: background-color 0.2s ease, transform 0.1s ease;
+/* Destructive actions: one red for both (#dc3545 at 4.5:1 and #d32f2f at
+   5.0:1 used to sit side by side); --status-error-solid measures 5.6:1
+   against white text. */
+.remove-plot-btn,
+.export-pdf-btn {
+  background: var(--status-error-solid);
 }
 
-.export-csv-btn:hover {
-  background: #1565C0;
+.remove-plot-btn:hover,
+.export-pdf-btn:hover {
+  background: var(--status-error-hover);
 }
 
-.export-csv-btn:active {
-  transform: scale(0.98);
+/* Neutral action: was #6c757d (4.7:1); --status-neutral-solid is 6.3:1. */
+.select-all-btn {
+  background: var(--status-neutral-solid);
+  align-self: flex-start;
 }
+
+.select-all-btn:hover {
+  background: var(--status-neutral-hover);
+}
+
+/* ---------------------------------------------------------------------------
+   Plot panels
+   ------------------------------------------------------------------------ */
 
 .plot-section {
-  background: #fff;
-  border: 1px solid #e0e0e0;
-  border-radius: 10px;
-  margin-bottom: 20px;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xl);
+  margin-bottom: var(--space-5);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
   overflow: hidden;
   width: 100%;
   box-sizing: border-box;
 }
 
 .plot-controls {
-  background: #f7f7fa;
-  padding: 20px;
-  border-bottom: 1px solid #e0e0e0;
+  background: var(--color-surface-subtle);
+  padding: var(--space-5);
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .plot-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 20px;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
 }
 
 .plot-header h3 {
   margin: 0;
-  color: #333;
-  font-size: 16px;
-  font-weight: bold;
+  color: var(--color-text);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-semibold);
 }
 
-.remove-plot-btn {
+.plot-header-actions {
   display: flex;
+  gap: var(--space-2);
   align-items: center;
-  background: #dc3545;
-  color: white;
-  border: none;
-  padding: 6px 12px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  transition: background-color 0.2s ease, transform 0.1s ease;
 }
 
-.remove-plot-btn:hover {
-  background: #c82333;
-}
-
-.remove-plot-btn:active {
-  transform: scale(0.98);
-}
+/* ---------------------------------------------------------------------------
+   Controls
+   ------------------------------------------------------------------------ */
 
 .control-group {
-  margin-bottom: 18px;
+  margin-bottom: var(--space-4);
 }
 
 .control-group:last-child {
@@ -138,258 +194,134 @@
 
 .control-group label {
   display: block;
-  font-weight: 500;
-  color: #333;
-  margin-bottom: 8px;
-  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-lg);
 }
 
 .control-group select {
+  box-sizing: border-box;
   width: 100%;
   max-width: 300px;
-  padding: 8px 12px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  font-size: 14px;
-  background: white;
+  min-height: var(--control-height);
+  padding: var(--control-padding-y) var(--control-padding-x);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-lg);
+  color: var(--color-text);
+  background: var(--color-surface);
   cursor: pointer;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color var(--transition-base), box-shadow var(--transition-base);
 }
 
 .control-group select:focus {
-  border-color: #1976D2;
-  box-shadow: 0 0 5px rgba(25, 118, 210, 0.3);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
   outline: none;
+}
+
+.control-group select:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .selection-controls {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-
-.select-all-btn {
-  background: #6c757d;
-  color: white;
-  border: none;
-  padding: 6px 12px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  align-self: flex-start;
-  transition: background-color 0.2s ease, transform 0.1s ease;
-}
-
-.select-all-btn:hover {
-  background: #5a6268;
-}
-
-.select-all-btn:active {
-  transform: scale(0.98);
+  gap: var(--space-3);
 }
 
 .checkbox-group {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   max-height: 200px;
   overflow-y: auto;
-  padding: 10px;
-  background: #f7f7fa;
-  border: 1px solid #e0e0e0;
-  border-radius: 8px;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.04);
+  padding: var(--space-3);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
 }
 
 .checkbox-group label {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-weight: normal;
+  gap: var(--space-2);
+  font-weight: var(--font-weight-normal);
   margin: 0;
-  padding: 4px 8px;
-  border-radius: 4px;
+  /* WCAG 2.2 target size: the label is the hit area. */
+  min-height: 24px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background-color 0.2s ease;
-  font-size: 13px;
-  color: #2c3e50;
+  transition: background-color var(--transition-base);
+  font-size: var(--font-size-md);
+  color: var(--color-text);
 }
 
 .checkbox-group label:hover {
-  background: #e9e9f3;
+  background: var(--color-hover-tint);
 }
 
-.checkbox-group input[type="checkbox"] {
-  accent-color: #4E79A7;
+/* One ring per control: the label owns it, the input inside stays bare. */
+.checkbox-group label:focus-within {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.checkbox-group label input:focus-visible,
+.radio-label input:focus-visible {
+  outline: none;
+}
+
+.checkbox-group input[type='checkbox'] {
+  accent-color: var(--color-accent-plot);
   margin: 0;
   cursor: pointer;
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
 }
 
-.plot-container {
-  padding: 20px;
-  width: 100%;
-  overflow-x: auto;
-  overflow-y: visible;
-  box-sizing: border-box;
-  position: relative;
-}
-
-.plot-placeholder {
-  background: white;
-  border-radius: 8px;
-  overflow: visible;
-  width: auto;
-  min-width: 100%;
-  padding-bottom: 8px;
-  position: relative;
-  box-sizing: border-box;
-  display: inline-block;
-}
-
-/* Error message styling */
-.error-message {
-  background: #f8d7da;
-  color: #721c24;
-  padding: 12px;
-  border-radius: 6px;
-  margin: 10px 0;
-  border: 1px solid #f5c6cb;
-  font-size: 14px;
-}
-
-.loading-message {
-  background: #d1ecf1;
-  color: #0c5460;
-  padding: 12px;
-  border-radius: 6px;
-  margin: 10px 0;
-  border: 1px solid #bee5eb;
-  font-size: 14px;
-  text-align: center;
-}
-
-/* Compact layout styles */
-.compact-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.control-row {
-  display: flex;
-  gap: 20px;
-  flex-wrap: wrap;
-}
-
-.control-group.compact {
-  margin-bottom: 12px;
-}
-
-.control-group.compact label {
-  font-size: 13px;
-  margin-bottom: 6px;
-}
-
-.checkbox-group.compact {
-  max-height: 120px;
-  padding: 8px;
-  gap: 6px;
-}
-
-.checkbox-group.compact label {
-  font-size: 12px;
-  padding: 2px 6px;
-}
-
-/* Responsive design */
-@media (max-width: 768px) {
-  .qa-container {
-    margin: 5px;
-    padding: 10px;
-  }
-  
-  .qa-header {
-    flex-direction: column;
-    gap: 15px;
-    align-items: stretch;
-  }
-  
-  .qa-title {
-    font-size: 16px;
-    text-align: center;
-  }
-  
-  .plot-controls {
-    padding: 15px;
-  }
-  
-  .plot-container {
-    padding: 15px;
-  }
-  
-  .control-row {
-    flex-direction: column;
-    gap: 10px;
-  }
-  
-  .control-group select {
-    max-width: 100%;
-  }
-}
-
-/* Plot header actions */
-.plot-header-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.export-pdf-btn {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 12px;
-  background-color: #d32f2f;
-  color: white;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 14px;
-  transition: background-color 0.2s ease, transform 0.1s ease;
-}
-
-.export-pdf-btn:hover {
-  background-color: #b71c1c;
-}
-
-.export-pdf-btn:active {
-  transform: scale(0.98);
-}
-
-/* Radio group */
 .radio-group-container {
   display: flex;
-  gap: 12px;
+  gap: var(--space-3);
   align-items: center;
+  flex-wrap: wrap;
 }
 
 .radio-label {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
+  min-height: 24px;
+  padding: var(--space-1) 0;
   cursor: pointer;
 }
 
-/* Disabled select */
+.radio-label:focus-within {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+  border-radius: var(--radius-sm);
+}
+
+.radio-label input {
+  accent-color: var(--color-primary);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
 .disabled-select {
   opacity: 0.6;
   cursor: not-allowed;
 }
 
-/* Date range controls */
+/* ---------------------------------------------------------------------------
+   Date range
+   ------------------------------------------------------------------------ */
+
 .date-range-group {
   flex: 1;
   min-width: 200px;
@@ -398,8 +330,8 @@
 .date-range-controls {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-top: 8px;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
   flex-wrap: wrap;
 }
 
@@ -414,57 +346,44 @@
   max-width: 100%;
 }
 
-.apply-date-btn {
-  padding: 8px 16px;
-  background-color: #1976D2;
-  color: white;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background-color 0.2s ease;
-  flex-shrink: 0;
-}
+/* ---------------------------------------------------------------------------
+   Detailed selection
+   ------------------------------------------------------------------------ */
 
-.apply-date-btn:hover:not(:disabled) {
-  background-color: #1565C0;
-}
-
-.apply-date-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-/* Detailed selection */
 .detailed-selection-section {
-  margin-top: 16px;
-  border-top: 1px solid #ddd;
-  padding-top: 12px;
+  margin-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-3);
 }
 
 .detailed-selection-toggle {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   background: none;
   border: none;
   cursor: pointer;
-  padding: 4px 0;
-  font-size: 14px;
-  font-weight: bold;
-  color: #333;
+  min-height: var(--hit-min);
+  padding: var(--space-1) 0;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.detailed-selection-toggle:hover {
+  background: none;
+  color: var(--color-primary-text);
 }
 
 .detailed-selection-content {
-  margin-top: 12px;
+  margin-top: var(--space-3);
 }
 
 .inst-log-label {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .inst-log-color-indicator {
@@ -472,11 +391,39 @@
   width: 8px;
   height: 8px;
   border-radius: 2px;
-  margin-right: 4px;
-  background-color: var(--part-color, #6c757d);
+  margin-right: var(--space-1);
+  background-color: var(--part-color, var(--status-neutral-graphic));
 }
 
-/* Plot placeholder variants */
+/* ---------------------------------------------------------------------------
+   Plot canvas
+   ---------------------------------------------------------------------------
+   .plot-container owns the horizontal scroll for the 2000px-wide chart so the
+   page body never does.
+   ------------------------------------------------------------------------ */
+
+.plot-container {
+  padding: var(--space-5);
+  width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  overflow-y: visible;
+  box-sizing: border-box;
+  position: relative;
+}
+
+.plot-placeholder {
+  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  overflow: visible;
+  width: auto;
+  min-width: 100%;
+  padding-bottom: var(--space-2);
+  position: relative;
+  box-sizing: border-box;
+  display: inline-block;
+}
+
 .plot-placeholder-histogram {
   overflow-x: visible;
 }
@@ -501,19 +448,180 @@
 
 .histogram-statistics {
   position: absolute;
-  top: 10px;
-  right: 10px;
-  background-color: rgba(255, 255, 255, 0.9);
-  border: 1px solid #ccc;
-  border-radius: 4px;
-  padding: 10px;
-  font-size: 12px;
-  font-family: monospace;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-  z-index: 1000;
+  top: var(--space-3);
+  right: var(--space-3);
+  background-color: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  font-size: var(--font-size-sm);
+  font-family: var(--font-mono);
+  color: var(--color-text);
+  box-shadow: var(--shadow-md);
+  z-index: 10;
 }
 
 .histogram-statistics-title {
-  font-weight: bold;
-  margin-bottom: 5px;
+  font-weight: var(--font-weight-bold);
+  margin-bottom: var(--space-1);
+}
+
+/* ---------------------------------------------------------------------------
+   Messages
+   ------------------------------------------------------------------------ */
+
+.error-message {
+  background: var(--color-danger-bg);
+  color: var(--color-danger-fg); /* 8.3:1 */
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  margin: var(--space-3) 0;
+  border: 1px solid var(--color-danger-border);
+  font-size: var(--font-size-lg);
+}
+
+.loading-message {
+  background: var(--color-info-bg);
+  color: var(--color-info-fg); /* 6.9:1 */
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  margin: var(--space-3) 0;
+  border: 1px solid var(--color-info-border);
+  font-size: var(--font-size-lg);
+  text-align: center;
+}
+
+/* ---------------------------------------------------------------------------
+   Compact layout
+   ------------------------------------------------------------------------ */
+
+.compact-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.control-row {
+  display: flex;
+  gap: var(--space-5);
+  flex-wrap: wrap;
+}
+
+.control-group.compact {
+  margin-bottom: var(--space-3);
+}
+
+.control-group.compact label {
+  font-size: var(--font-size-md);
+  margin-bottom: var(--space-2);
+}
+
+.checkbox-group.compact {
+  max-height: 120px;
+  padding: var(--space-2);
+  gap: var(--space-2);
+}
+
+.checkbox-group.compact label {
+  font-size: var(--font-size-sm);
+  padding: 2px var(--space-2);
+}
+
+/* ===========================================================================
+   Responsive
+   =========================================================================== */
+
+/* Laptop: the plot toolbars are dense, so let them wrap before they clip. */
+@media (max-width: 1280px) {
+  .qa-container {
+    margin: var(--space-2) auto;
+    padding: var(--space-3);
+  }
+
+  .plot-controls {
+    padding: var(--space-4);
+  }
+
+  .plot-container {
+    padding: var(--space-4);
+  }
+
+  .control-row {
+    gap: var(--space-4);
+  }
+
+  .plot-chart-container {
+    min-width: 1400px;
+    width: 1400px;
+  }
+}
+
+/* Tablet */
+@media (max-width: 900px) {
+  .qa-container {
+    margin: var(--space-2);
+    padding: var(--space-3);
+  }
+
+  .qa-header {
+    flex-direction: column;
+    gap: var(--space-4);
+    align-items: stretch;
+  }
+
+  .qa-title {
+    font-size: var(--font-size-xl);
+    text-align: center;
+  }
+
+  .plot-controls {
+    padding: var(--space-3);
+  }
+
+  .plot-container {
+    padding: var(--space-3);
+  }
+
+  .plot-header {
+    flex-wrap: wrap;
+  }
+
+  .control-row {
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .control-group select {
+    max-width: 100%;
+  }
+
+  .date-range-controls {
+    gap: var(--space-2);
+  }
+
+  .date-input-small {
+    width: 100%;
+  }
+
+  .plot-chart-container {
+    min-width: 1000px;
+    width: 1000px;
+  }
+}
+
+/* Phone */
+@media (max-width: 600px) {
+  .plot-header-actions {
+    flex-wrap: wrap;
+  }
+
+  .add-plot-btn,
+  .apply-date-btn {
+    width: 100%;
+  }
+
+  .plot-chart-container {
+    min-width: 720px;
+    width: 720px;
+  }
 }

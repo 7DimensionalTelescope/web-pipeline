@@ -1,9 +1,10 @@
-import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import '../styles/QA.css';
 import '../styles/PipelineTable.css';
 import { baseurl, parametersByDataTypeV1, parametersByDataTypeV2, dataTypeOptions } from '../config';
+import Popup from './Popup';
 import { ChartRenderer } from '../utils/Plotting';
-import { toChileLocalTime, toChileLocalDate, convertInstLogDate, extractUnitNumber, getPartColor, filterDataBySelections, getDateField } from '../utils/QAUtils';
+import { toChileLocalTime, toChileLocalDate, convertInstLogDate, extractUnitNumber, getPartColor, filterDataBySelections, getDateField, getEntryTimestamp, makeDataKey } from '../utils/QAUtils';
 import { transformChartData, transformHistogramData, hasBoxPlotData, transformBoxPlotData } from '../utils/QAUtils';
 import AddIcon from '@mui/icons-material/Add';
 import RemoveIcon from '@mui/icons-material/Remove';
@@ -16,16 +17,75 @@ import Autocomplete from '@mui/material/Autocomplete';
 import TextField from '@mui/material/TextField';
 import jsPDF from 'jspdf';
 
+// ---------------------------------------------------------------------------
+// Pure helpers hoisted to module scope. Defined inside the component they got a
+// fresh identity on every render, which is why the hooks below needed
+// exhaustive-deps suppressions and why memoised children kept re-rendering.
+// ---------------------------------------------------------------------------
+
+// Fixed date range for slider: min is 2023-10-23, max is today
+const getTodayDate = () => new Date().toISOString().slice(0, 10);
+const getDate7DaysAgo = () => {
+  const date = new Date();
+  date.setDate(date.getDate() - 7);
+  return date.toISOString().slice(0, 10);
+};
+
+// Function to get parameters for a specific data type based on version
+const getParametersForDataType = (dataType, version = 'v1') => {
+  const params = version === 'v1' ? parametersByDataTypeV1 : parametersByDataTypeV2;
+  return params[dataType] || [];
+};
+
+// One stable accessor per pipeline version. ChartRenderer is memoised on its
+// props, so handing it a fresh `(dataType) => ...` arrow each render defeated
+// the comparison entirely.
+const PARAM_GETTERS = {
+  v1: (dataType) => getParametersForDataType(dataType, 'v1'),
+  v2: (dataType) => getParametersForDataType(dataType, 'v2')
+};
+const getParamGetter = (version) => PARAM_GETTERS[version] || PARAM_GETTERS.v1;
+
+// Merge freshly seen values into a sorted option list, returning the *same*
+// array when nothing is new so React can skip the re-render.
+const mergeSortedOptions = (prev, incoming) => {
+  let added = false;
+  const merged = new Set(prev);
+  incoming.forEach(value => {
+    if (value && !merged.has(value)) {
+      merged.add(value);
+      added = true;
+    }
+  });
+  return added ? Array.from(merged).sort() : prev;
+};
+
+// Build the Chart.js data for one plot from its already-fetched rows.
+// Pure: depends only on its arguments, so it can be cached on those arguments.
+const buildChartDataForPlot = (plot, rows) => {
+  const paramGetter = getParamGetter(plot.version || 'v1');
+
+  if (plot.chartType === 'histogram') {
+    return transformHistogramData(rows, plot, paramGetter);
+  }
+  // Check if data has box plot properties (q1, q3, min, max)
+  if (hasBoxPlotData(rows)) {
+    return transformBoxPlotData(rows, plot, paramGetter);
+  }
+  // No client-side date filtering needed - backend already filtered
+  return transformChartData(rows, plot, paramGetter);
+};
+
+// Everything a plot's chart data depends on, other than the rows themselves.
+const chartDataSignature = (plot, dataKey) => [
+  dataKey,
+  plot.chartType,
+  plot.units.join('|'),
+  plot.filters.join('|'),
+  plot.objects.join('|')
+].join('#');
+
 function QA() {
-  const popupRef = useRef(null);
-  // Fixed date range for slider: min is 2023-10-23, max is today
-  const getTodayDate = () => new Date().toISOString().slice(0, 10);
-  const getDate7DaysAgo = () => {
-    const date = new Date();
-    date.setDate(date.getDate() - 7);
-    return date.toISOString().slice(0, 10);
-  };
-  
   const [plotData, setPlotData] = useState({}); // Store per-parameter data
   const [plotErrors, setPlotErrors] = useState({}); // Per-plot fetch errors, keyed like plotData
   const [availableUnits, setAvailableUnits] = useState([]);
@@ -33,7 +93,6 @@ function QA() {
   const [availableObjects, setAvailableObjects] = useState([]);
   const [instLogData, setInstLogData] = useState({ events: [] });
   const [availableInstLogParts, setAvailableInstLogParts] = useState([]);
-  const [availableImageNames, setAvailableImageNames] = useState([]);
   const [qaConfig, setQaConfig] = useState({ masterframe: null, science: null });
   const [plots, setPlots] = useState([
     {
@@ -60,14 +119,14 @@ function QA() {
   const [sliderValues, setSliderValues] = useState({}); // Temporary slider values for visual feedback during dragging
   const [popupContent, setPopupContent] = useState(null);
 
-  // Function to get parameters for a specific data type based on version
-  const getParametersForDataType = (dataType, version = 'v1') => {
-    const params = version === 'v1' ? parametersByDataTypeV1 : parametersByDataTypeV2;
-    return params[dataType] || [];
-  };
+  // Keys that have already been requested. Kept in a ref rather than read out
+  // of `plotData`/`loadingStates` so the fetcher does not close over state it
+  // would then hold stale, and so the driving effect can list honest
+  // dependencies without re-fetching on every unrelated `plots` change.
+  const requestedKeysRef = useRef(new Set());
 
   // Get cutoff annotations from QA config
-  const getCutoffAnnotations = (plot) => {
+  const getCutoffAnnotations = useCallback((plot) => {
     const { dataType, parameter } = plot;
     const annotations = {};
 
@@ -124,10 +183,10 @@ function QA() {
     });
 
     return annotations;
-  };
+  }, [qaConfig]);
 
   // Get instrument log annotations for the chart
-  const getInstLogAnnotations = (plot) => {
+  const getInstLogAnnotations = useCallback((plot) => {
     const { instLogParts, units } = plot;
     
     if (!instLogParts || instLogParts.length === 0) {
@@ -213,40 +272,32 @@ function QA() {
     });
 
     return annotations;
-  };
+  }, [instLogData]);
 
+  // Extract metadata from plot data when it's loaded.
+  // Functional updates only: the previous version read the current option
+  // arrays out of the closure, so two fetches resolving close together each
+  // merged into the same snapshot and the second silently dropped the first
+  // one's new units/filters. It also has no dependencies now, which keeps
+  // fetchPlotParameter below stable.
+  const extractMetadata = useCallback((data) => {
+    if (!Array.isArray(data) || data.length === 0) return;
 
+    const units = new Set();
+    const filters = new Set();
+    const objects = new Set();
 
-  // Extract metadata from plot data when it's loaded
-  const extractMetadata = useCallback((data, dataType) => {
-    if (!data || data.error || !Array.isArray(data)) return;
-
-    const units = new Set(availableUnits);
-    const filters = new Set(availableFilters);
-    const objects = new Set(availableObjects);
-    const image_names = new Set(availableImageNames);
-
-    data.forEach(entry => {
+    for (let i = 0; i < data.length; i++) {
+      const entry = data[i];
       if (entry.unit) units.add(entry.unit);
       if (entry.filter) filters.add(entry.filter);
       if (entry.object) objects.add(entry.object);
-      if (entry.image_name) image_names.add(entry.image_name);
-    });
+    }
 
-    // Update available options
-    if (units.size > availableUnits.length) {
-      setAvailableUnits(Array.from(units).sort());
-    }
-    if (filters.size > availableFilters.length) {
-      setAvailableFilters(Array.from(filters).sort());
-    }
-    if (objects.size > availableObjects.length) {
-      setAvailableObjects(Array.from(objects).sort());
-    }
-    if (image_names.size > availableImageNames.length) {
-      setAvailableImageNames(Array.from(image_names).sort());
-    }
-  }, [availableUnits, availableFilters, availableObjects, availableImageNames]);
+    setAvailableUnits(prev => mergeSortedOptions(prev, units));
+    setAvailableFilters(prev => mergeSortedOptions(prev, filters));
+    setAvailableObjects(prev => mergeSortedOptions(prev, objects));
+  }, []);
 
   // Fetch config and inst-log on mount (lightweight)
   useEffect(() => {
@@ -292,15 +343,18 @@ function QA() {
     fetchConfig();
   }, []);
 
-  // Fetch plot data for a specific parameter on demand (fetch all data, filter client-side)
-  const fetchPlotParameter = async (dataType, parameter, dateMin = null, dateMax = null, version = 'v1') => {
+  // Fetch plot data for a specific parameter on demand (fetch all data, filter client-side).
+  // Idempotent: the ref guard makes a second call for the same key a no-op, so
+  // both the driving effect and the Apply button can call it freely.
+  const fetchPlotParameter = useCallback(async (dataType, parameter, dateMin = null, dateMax = null, version = 'v1') => {
     // Include date range and version in data key for caching different date ranges and versions
-    const dataKey = `${dataType}_${parameter}_${dateMin || ''}_${dateMax || ''}_${version}`;
-    
-    // Check if already loaded
-    if (plotData[dataKey]) {
+    const dataKey = makeDataKey(dataType, parameter, dateMin, dateMax, version);
+
+    // Check if already loaded or in flight
+    if (requestedKeysRef.current.has(dataKey)) {
       return;
     }
+    requestedKeysRef.current.add(dataKey);
 
     // Set loading state
     setLoadingStates(prev => ({ ...prev, [dataKey]: true }));
@@ -337,7 +391,7 @@ function QA() {
       }));
 
       // Extract metadata from the loaded data
-      extractMetadata(rows, dataType);
+      extractMetadata(rows);
     } catch (error) {
       console.error(`Error fetching ${dataType}/${parameter}:`, error);
       setPlotErrors(prev => ({ ...prev, [dataKey]: error.message || 'Request failed' }));
@@ -345,48 +399,40 @@ function QA() {
     } finally {
       setLoadingStates(prev => ({ ...prev, [dataKey]: false }));
     }
-  };
+  }, [extractMetadata]);
 
-  // Fetch data for all active plots when dataType, parameter, date range, or version changes
+  // Drop a cached series so it will be fetched again (used when the pipeline
+  // version changes). Both the data and the "already requested" record have to
+  // go, otherwise the key would never be re-requested.
+  const invalidatePlotData = useCallback((shouldDrop) => {
+    requestedKeysRef.current.forEach(key => {
+      if (shouldDrop(key)) requestedKeysRef.current.delete(key);
+    });
+    setPlotData(prev => {
+      const next = { ...prev };
+      let changed = false;
+      Object.keys(next).forEach(key => {
+        if (shouldDrop(key)) {
+          delete next[key];
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  // Fetch data for all active plots when dataType, parameter, date range, or
+  // version changes. `fetchPlotParameter` de-duplicates, so this can depend
+  // honestly on `plots` instead of a stringified key list plus a lint override.
   useEffect(() => {
     plots.forEach(plot => {
       if (plot.enabled && plot.dataType && plot.parameter) {
-        const version = plot.version || 'v1';
-        const dataKey = `${plot.dataType}_${plot.parameter}_${plot.dateMin || ''}_${plot.dateMax || ''}_${version}`;
-        // Fetch if not already loaded
-        if (!plotData[dataKey] && !loadingStates[dataKey]) {
-          fetchPlotParameter(plot.dataType, plot.parameter, plot.dateMin, plot.dateMax, version);
-        }
+        fetchPlotParameter(plot.dataType, plot.parameter, plot.dateMin, plot.dateMax, plot.version || 'v1');
       }
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plots.map(p => `${p.dataType}_${p.parameter}_${p.dateMin || ''}_${p.dateMax || ''}_${p.version || 'v1'}`).join(',')]);
+  }, [plots, fetchPlotParameter]);
 
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (popupRef.current && !popupRef.current.contains(event.target)) {
-        setPopupContent(null);
-      }
-    };
-
-    if (popupContent) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [popupContent]);
-
-  useEffect(() => {
-    const handleEscKey = (event) => {
-      if (event.key === 'Escape' && popupContent) {
-        setPopupContent(null);
-      }
-    };
-    document.addEventListener('keydown', handleEscKey);
-    return () => document.removeEventListener('keydown', handleEscKey);
-  }, [popupContent]);
+  const closePopup = useCallback(() => setPopupContent(null), []);
 
   const handleSingleImageClick = useCallback((filename) => {
     if (!filename) return;
@@ -422,11 +468,16 @@ function QA() {
     }
   }, []);
 
-    const addPlot = () => {
-    const newId = Math.max(...plots.map(p => p.id), 0) + 1;
+  const updatePlot = useCallback((plotId, updates) => {
+    setPlots(prevPlots => prevPlots.map(p => p.id === plotId ? { ...p, ...updates } : p));
+  }, []);
+
+  // All of the plot-list mutators use functional updates so they never capture
+  // a `plots` snapshot, and so their identity stays stable across renders.
+  const addPlot = useCallback(() => {
     const singleParams = getParametersForDataType('single', 'v2');
-    setPlots([...plots, {
-      id: newId,
+    setPlots(prevPlots => [...prevPlots, {
+      id: Math.max(...prevPlots.map(p => p.id), 0) + 1,
       dataType: 'single',
       parameter: singleParams.length > 0 ? singleParams[0].value : 'seeingsd',
       units: [...availableUnits], // Select all units by default
@@ -440,76 +491,33 @@ function QA() {
       expanded: false, // Start collapsed
       version: 'v2' // Default to v2
     }]);
-  };
+  }, [availableUnits, availableFilters]);
 
-  const removePlot = (plotId) => {
-    if (plots.length > 1) {
-      setPlots(plots.filter(p => p.id !== plotId));
-    }
-  };
-
-  const updatePlot = useCallback((plotId, updates) => {
-    setPlots(prevPlots => prevPlots.map(p => p.id === plotId ? { ...p, ...updates } : p));
+  const removePlot = useCallback((plotId) => {
+    setPlots(prevPlots => prevPlots.length > 1 ? prevPlots.filter(p => p.id !== plotId) : prevPlots);
   }, []);
 
-  const toggleSelection = (plotId, type, value) => {
-    const plot = plots.find(p => p.id === plotId);
-    if (!plot) return;
+  const toggleSelection = useCallback((plotId, type, value) => {
+    setPlots(prevPlots => prevPlots.map(p => {
+      if (p.id !== plotId) return p;
+      const currentArray = p[type];
+      return {
+        ...p,
+        [type]: currentArray.includes(value)
+          ? currentArray.filter(item => item !== value)
+          : [...currentArray, value]
+      };
+    }));
+  }, []);
 
-    const currentArray = plot[type];
-    const newArray = currentArray.includes(value)
-      ? currentArray.filter(item => item !== value)
-      : [...currentArray, value];
-
-    updatePlot(plotId, { [type]: newArray });
-  };
-
-  const toggleAllSelection = (plotId, type, allValues) => {
-    const plot = plots.find(p => p.id === plotId);
-    if (!plot) return;
-
-    const currentArray = plot[type];
-    const isAllSelected = allValues.every(val => currentArray.includes(val));
-    
-    updatePlot(plotId, { 
-      [type]: isAllSelected ? [] : [...allValues] 
-    });
-  };
-
-  const getChartData = useCallback((plot) => {
-    const { dataType, parameter } = plot;
-    const version = plot.version || 'v1';
-    // Data key includes date range and version since backend filters by date and version
-    const dataKey = `${dataType}_${parameter}_${plot.dateMin || ''}_${plot.dateMax || ''}_${version}`;
-    const dataSource = plotData[dataKey] || [];
-    
-    if (loadingStates[dataKey] || !dataSource || dataSource.length === 0) {
-      return { datasets: [] };
-    }
-
-    // Check if data has box plot properties (q1, q3, min, max)
-    if (hasBoxPlotData(dataSource) && plot.chartType !== 'histogram') {
-      return transformBoxPlotData(dataSource, plot, (dataType) => getParametersForDataType(dataType, version));
-    }
-
-    // No client-side date filtering needed - backend already filtered
-    return transformChartData(dataSource, plot, (dataType) => getParametersForDataType(dataType, version));
-  }, [plotData, loadingStates]);
-
-  const getHistogramData = useCallback((plot) => {
-    const { dataType, parameter } = plot;
-    const version = plot.version || 'v1';
-    // Data key includes date range and version since backend filters by date and version
-    const dataKey = `${dataType}_${parameter}_${plot.dateMin || ''}_${plot.dateMax || ''}_${version}`;
-    const dataSource = plotData[dataKey] || [];
-    
-    if (loadingStates[dataKey] || !dataSource || dataSource.length === 0) {
-      return { datasets: [] };
-    }
-
-    // No client-side date filtering needed - backend already filtered
-    return transformHistogramData(dataSource, plot, (dataType) => getParametersForDataType(dataType, version));
-  }, [plotData, loadingStates]);
+  const toggleAllSelection = useCallback((plotId, type, allValues) => {
+    setPlots(prevPlots => prevPlots.map(p => {
+      if (p.id !== plotId) return p;
+      const currentArray = p[type];
+      const isAllSelected = allValues.every(val => currentArray.includes(val));
+      return { ...p, [type]: isAllSelected ? [] : [...allValues] };
+    }));
+  }, []);
 
   // Export plot data to CSV
   const exportToCSV = (plot) => {
@@ -517,25 +525,23 @@ function QA() {
     const version = plot.version || 'v1';
     
     // Get data for this specific parameter (includes date range and version since backend filters by date and version)
-    const dataKey = `${dataType}_${parameter}_${dateMin || ''}_${dateMax || ''}_${version}`;
+    const dataKey = makeDataKey(dataType, parameter, dateMin, dateMax, version);
     const dataSource = plotData[dataKey] || [];
 
     // Use the same filtering logic as charts
-    const filteredData = filterDataBySelections(dataSource, dataType, units, filters, objects);
+    const selected = filterDataBySelections(dataSource, dataType, units, filters, objects);
 
-    if (filteredData.length === 0) {
+    if (selected.length === 0) {
       alert('No data to export');
       return;
     }
 
-    // Sort by date
-    filteredData.sort((a, b) => {
-      const dateFieldA = getDateField(a, dataType);
-      const dateFieldB = getDateField(b, dataType);
-      const dateA = dateFieldA ? new Date(dateFieldA) : new Date(0);
-      const dateB = dateFieldB ? new Date(dateFieldB) : new Date(0);
-      return dateA - dateB;
-    });
+    // Sort by date. Copy first: with no unit/filter/object selection
+    // filterDataBySelections hands back the cached array itself, so sorting in
+    // place reordered the rows held in state.
+    const filteredData = [...selected].sort(
+      (a, b) => getEntryTimestamp(a, dataType) - getEntryTimestamp(b, dataType)
+    );
 
     // Prepare CSV headers
     const paramInfo = getParametersForDataType(dataType, version).find(p => p.value === parameter);
@@ -707,28 +713,46 @@ function QA() {
     pdf.save(filename);
   };
 
-  // Memoize chart data for all plots to avoid recalculation on every render
+  // Per-plot chart data, cached on exactly what that plot's data depends on:
+  // its rows (by identity) and its own selections. Previously the transform ran
+  // for every plot whenever `plots`, `plotData` or `loadingStates` changed - so
+  // switching one plot's parameter, or any plot merely finishing its fetch,
+  // re-grouped, re-sorted and rebuilt the points for every other chart on the
+  // page and handed Chart.js brand-new dataset objects to diff.
+  // Reusing the previous result also keeps its object identity, which lets the
+  // memoised ChartRenderer skip the chart entirely.
+  const chartDataCacheRef = useRef(new Map());
+
   const memoizedChartData = useMemo(() => {
+    const previous = chartDataCacheRef.current;
+    const nextCache = new Map();
     const chartDataMap = {};
+
     plots.forEach(plot => {
-      if (plot.enabled && plot.dataType && plot.parameter) {
-        const version = plot.version || 'v1';
-        const dataKey = `${plot.dataType}_${plot.parameter}_${plot.dateMin || ''}_${plot.dateMax || ''}_${version}`;
-        if (plotData[dataKey] && !loadingStates[dataKey]) {
-          chartDataMap[plot.id] = plot.chartType === 'histogram' 
-            ? getHistogramData(plot) 
-            : getChartData(plot);
-        }
+      if (!plot.enabled || !plot.dataType || !plot.parameter) return;
+
+      const dataKey = makeDataKey(
+        plot.dataType, plot.parameter, plot.dateMin, plot.dateMax, plot.version || 'v1'
+      );
+      const rows = plotData[dataKey];
+      if (!rows || loadingStates[dataKey]) return;
+
+      const signature = chartDataSignature(plot, dataKey);
+      const cached = previous.get(plot.id);
+      if (cached && cached.signature === signature && cached.rows === rows) {
+        nextCache.set(plot.id, cached);
+        chartDataMap[plot.id] = cached.value;
+        return;
       }
+
+      const value = buildChartDataForPlot(plot, rows);
+      nextCache.set(plot.id, { signature, rows, value });
+      chartDataMap[plot.id] = value;
     });
+
+    chartDataCacheRef.current = nextCache;
     return chartDataMap;
-  }, [
-    plots,
-    plotData,
-    loadingStates,
-    getChartData,
-    getHistogramData
-  ]);
+  }, [plots, plotData, loadingStates]);
 
   return (
     <div className="qa-container">
@@ -786,22 +810,15 @@ function QA() {
                         onChange={(e) => {
                           const version = e.target.value;
                           const singleParams = getParametersForDataType('single', version);
-                          updatePlot(plot.id, { 
+                          updatePlot(plot.id, {
                             version: version,
                             dataType: 'single',
                             parameter: singleParams.length > 0 ? singleParams[0].value : 'seeingsd'
                           });
                           // Clear plot data cache for this plot when version changes
-                          setPlotData(prev => {
-                            const newData = { ...prev };
-                            // Remove old data keys for this plot
-                            Object.keys(newData).forEach(key => {
-                              if (key.startsWith(`${plot.dataType}_${plot.parameter}_`) && !key.endsWith(`_${version}`)) {
-                                delete newData[key];
-                              }
-                            });
-                            return newData;
-                          });
+                          invalidatePlotData(key =>
+                            key.startsWith(`${plot.dataType}_${plot.parameter}_`) && !key.endsWith(`_${version}`)
+                          );
                         }}
                       />
                       <span>gppy</span>
@@ -815,23 +832,16 @@ function QA() {
                         onChange={(e) => {
                           const version = e.target.value;
                           const availableParams = getParametersForDataType(plot.dataType, version);
-                          updatePlot(plot.id, { 
+                          updatePlot(plot.id, {
                             version: version,
                             parameter: availableParams.length > 0 && availableParams.some(p => p.value === plot.parameter)
                               ? plot.parameter
                               : (availableParams.length > 0 ? availableParams[0].value : '')
                           });
                           // Clear plot data cache for this plot when version changes
-                          setPlotData(prev => {
-                            const newData = { ...prev };
-                            // Remove old data keys for this plot
-                            Object.keys(newData).forEach(key => {
-                              if (key.startsWith(`${plot.dataType}_${plot.parameter}_`) && !key.endsWith(`_${version}`)) {
-                                delete newData[key];
-                              }
-                            });
-                            return newData;
-                          });
+                          invalidatePlotData(key =>
+                            key.startsWith(`${plot.dataType}_${plot.parameter}_`) && !key.endsWith(`_${version}`)
+                          );
                         }}
                       />
                       <span>py7dt</span>
@@ -845,15 +855,18 @@ function QA() {
                     value={plot.dataType}
                     onChange={(e) => {
                       const newDataType = e.target.value;
-                      const version = plot.version || 'v1';
-                      const availableParams = getParametersForDataType(newDataType, version);
-                      // Add a small delay to prevent chart rendering issues
-                      setTimeout(() => {
-                        updatePlot(plot.id, { 
-                          dataType: newDataType,
-                          parameter: availableParams.length > 0 ? availableParams[0].value : ''
-                        });
-                      }, 10);
+                      const availableParams = getParametersForDataType(newDataType, plot.version || 'v1');
+                      // This used to be wrapped in setTimeout(..., 10) "to prevent
+                      // chart rendering issues". What it actually deferred was the
+                      // synchronous re-transform of *every* chart on the page that
+                      // any change to `plots` used to trigger, which froze the
+                      // select while the dropdown was still closing. That work is
+                      // now cached per plot, so the update can be applied directly
+                      // and the control responds on the same frame.
+                      updatePlot(plot.id, {
+                        dataType: newDataType,
+                        parameter: availableParams.length > 0 ? availableParams[0].value : ''
+                      });
                     }}
                   >
                     {dataTypeOptions.map(option => (
@@ -1174,7 +1187,9 @@ function QA() {
                 className={`plot-chart-container ${plot.chartType === 'histogram' ? 'plot-chart-container-histogram' : ''}`}
               >
                 {(() => {
-                  const dataKey = `${plot.dataType}_${plot.parameter}_${plot.dateMin || ''}_${plot.dateMax || ''}_${plot.version || 'v1'}`;
+                  const dataKey = makeDataKey(
+                    plot.dataType, plot.parameter, plot.dateMin, plot.dateMax, plot.version || 'v1'
+                  );
 
                   if (loadingStates[dataKey]) {
                     return (
@@ -1218,14 +1233,17 @@ function QA() {
                   // Use memoized chart data (only recalculates when dependencies change)
                   const chartData = memoizedChartData[plot.id];
 
-                  // Use memoized ChartRenderer component - won't re-render when sliderValues changes
+                  // Use memoized ChartRenderer component - won't re-render when sliderValues changes.
+                  // Every prop here is either a primitive, a stable module-level
+                  // function or a useCallback/useMemo value, so the memo
+                  // comparison can actually short-circuit.
                   return (
                     <ChartRenderer
                       plot={plot}
                       chartData={chartData}
-                      plotData={plotData}
-                      loadingStates={loadingStates}
-                      getParametersForDataType={(dataType) => getParametersForDataType(dataType, plot.version || 'v1')}
+                      rawData={rows}
+                      isLoading={false}
+                      getParametersForDataType={getParamGetter(plot.version || 'v1')}
                       getInstLogAnnotations={getInstLogAnnotations}
                       getCutoffAnnotations={getCutoffAnnotations}
                       toChileLocalTime={toChileLocalTime}
@@ -1240,44 +1258,11 @@ function QA() {
           </div>
         </div>
       ))}
-      {popupContent && (
-        <div className="popup-overlay">
-          <div className="popup" ref={popupRef}>
-            <div className="popup-header">
-              <button className="close-popup" onClick={() => setPopupContent(null)}>
-                ✕
-              </button>
-            </div>
-            <div className="popup-content">
-              {popupContent.type === 'images' ? (
-                <div>
-                  <h3>Images</h3>
-                  <div className="image-gallery">
-                    {Array.isArray(popupContent.content) && popupContent.content.length > 0 ? (
-                      popupContent.content.map((imageName, index) => (
-                        <div key={index} className="image-item">
-                          <h4>{popupContent.names[index] || imageName}</h4>
-                          <img
-                            src={`${baseurl}/image?filename=${encodeURIComponent(imageName)}`}
-                            alt={popupContent.names[index] || imageName}
-                            width="200"
-                            height="200"
-                            onClick={() => handleSingleImageClick(imageName)}
-                          />
-                        </div>
-                      ))
-                    ) : (
-                      <p className="no-images">No image found</p>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <pre className="log-content">{popupContent.content || 'Error loading content'}</pre>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <Popup
+        content={popupContent}
+        onClose={closePopup}
+        onImageClick={handleSingleImageClick}
+      />
     </div>
   );
 }

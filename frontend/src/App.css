@@ -1,20 +1,233 @@
+/* ===========================================================================
+   7DT Reduction Pipeline - design foundation
+   ===========================================================================
+
+   Every colour, spacing step, radius and font size used by the dashboard is
+   declared once here as a custom property; the component stylesheets
+   (PipelineTable.css, Queue.css, QA.css, Overview.css, Dashboard.css) consume
+   the tokens instead of repeating literals.
+
+   Status colours keep their existing meaning - green = ok / complete,
+   orange = warning / in progress, red = error / failed, grey = idle or
+   pending, teal = ready, purple = stashed. The only change is that the
+   *text-bearing* variants are darkened until they clear WCAG AA (4.5:1);
+   the bright originals are kept for graphics (progress fills, icon glyphs on
+   large areas) where they are not carrying small text.
+
+   Breakpoints (media queries cannot read custom properties, so they are
+   documented here and used literally throughout):
+       1280px - laptop / small desktop
+        900px - tablet, toolbars start stacking
+        600px - phone
+   =========================================================================== */
+
+:root {
+    /* --- Typeface --------------------------------------------------------- */
+    --font-sans: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI',
+        'Helvetica Neue', Arial, sans-serif;
+    --font-mono: ui-monospace, 'Cascadia Code', 'SFMono-Regular', Consolas,
+        'Liberation Mono', Menlo, monospace;
+
+    /* --- Type scale ------------------------------------------------------- */
+    --font-size-xs: 11px;
+    --font-size-sm: 12px;
+    --font-size-md: 13px;
+    --font-size-lg: 14px;
+    --font-size-xl: 16px;
+    --font-size-2xl: 18px;
+    --font-size-3xl: 24px;
+    --font-size-4xl: 28px;
+
+    --font-weight-normal: 400;
+    --font-weight-medium: 500;
+    --font-weight-semibold: 600;
+    --font-weight-bold: 700;
+
+    --line-height-tight: 1.25;
+    --line-height-normal: 1.45;
+
+    /* --- Spacing scale (4px rhythm) --------------------------------------- */
+    --space-0: 0;
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --space-8: 32px;
+
+    /* --- Radii ------------------------------------------------------------ */
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 10px;
+    --radius-pill: 999px;
+
+    /* --- Surfaces and borders --------------------------------------------- */
+    --color-bg-page: #f5f5f5;
+    --color-surface: #ffffff;
+    --color-surface-alt: #f9f9f9;
+    --color-surface-muted: #f8f9fa;
+    --color-surface-subtle: #f7f7fa;
+    --color-surface-accent: #e3eaf2;
+    --color-surface-nested: #f9fbfd;
+    --color-hover-tint: #e9e9f3;
+    --color-surface-accent-strong: #dde6f1;
+    --color-table-head-bg: #f1f3f5;
+    --color-row-hover: #f1f4f8;
+
+    --color-border: #dcdfe3;
+    --color-border-subtle: #e6e8eb;
+    --color-border-strong: #c9ced4;
+
+    /* --- Text -------------------------------------------------------------
+       Measured against --color-surface (#ffffff):
+         --color-text         12.6:1
+         --color-text-strong  17.4:1
+         --color-text-muted    6.3:1
+         --color-text-subtle   4.8:1  (4.6:1 on --color-surface-muted)
+       ---------------------------------------------------------------------- */
+    --color-text-strong: #1a1a1a;
+    --color-text: #333333;
+    --color-text-muted: #5a6169;
+    --color-text-subtle: #6b7280;
+    --color-text-inverse: #ffffff;
+
+    /* --- Brand / interactive ----------------------------------------------
+       --color-primary carries white text at 4.6:1; --color-primary-text is
+       the variant used for links and text on light surfaces (5.8:1).
+       ---------------------------------------------------------------------- */
+    --color-primary: #1976d2;
+    --color-primary-hover: #1565c0;
+    --color-primary-text: #1565c0;
+    --color-primary-soft: rgba(25, 118, 210, 0.12);
+
+    --color-focus: #0b5ed7;
+    --focus-ring-width: 2px;
+    --focus-ring-offset: 2px;
+
+    /* --- Status palette ---------------------------------------------------
+       *-graphic  = the historical bright hue, for fills and large blocks
+       *-solid    = background for a badge/button carrying white text
+       *-text     = foreground for text/icons on a light surface
+       Contrast against white (text) / with white text (solid) is noted.
+       ---------------------------------------------------------------------- */
+    --status-ok-graphic: #28a745;
+    --status-ok-solid: #1e7e34;   /* white text 5.1:1 */
+    --status-ok-text: #1e7e34;    /* on white   5.1:1 */
+    --status-ok-hover: #19692c;   /* white text 6.8:1 */
+
+    --status-warn-graphic: #ffa500;
+    --status-warn-solid: #a15c00; /* white text 5.2:1 */
+    --status-warn-text: #a15c00;  /* on white   5.2:1 */
+
+    --status-error-graphic: #ff0000;
+    --status-error-solid: #c62828;  /* white text 5.6:1 */
+    --status-error-text: #c62828;   /* on white   5.6:1 */
+    --status-error-hover: #b02a37;  /* white text 6.5:1 */
+
+    --status-neutral-graphic: #6c757d;
+    --status-neutral-solid: #5a6169; /* white text 6.3:1 */
+    --status-neutral-hover: #4b5158; /* white text 8.0:1 */
+    --status-neutral-text: #5a6169;
+
+    /* Series colour shared by the QA/Overview checkbox accents and the
+       Tableau-10 plot palette. */
+    --color-accent-plot: #4e79a7;
+
+    --status-info-graphic: #17a2b8;
+    --status-info-text: #10707f;
+
+    --status-stashed-graphic: #6f42c1;
+
+    /* Unfilled part of a progress bar. */
+    --color-progress-track: #f0f0f0;
+
+    /* Text drawn on top of a JS-supplied fill colour (progress bars, filter
+       chips). #0a0a0a is the one foreground that clears 4.5:1 against every
+       colour getProgressColor can return: red 5.0:1, green 6.3:1,
+       orange 10.0:1, pale yellow 19.0:1, empty track 17.4:1. */
+    --color-text-on-fill: #0a0a0a;
+
+    /* Tinted message boxes (foreground/background pairs are AA - see
+       .error-box / .loading-box in PipelineTable.css). */
+    --color-danger-bg: #f8d7da;
+    --color-danger-border: #f5c6cb;
+    --color-danger-fg: #721c24;
+    --color-info-bg: #d1ecf1;
+    --color-info-border: #bee5eb;
+    --color-info-fg: #0c5460;
+
+    /* Footer keeps its original dark bar and green link (4.6:1, already AA). */
+    --color-footer-bg: #333333;
+    --color-footer-link: #4caf50;
+
+    /* --- Elevation --------------------------------------------------------- */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.08);
+    --shadow-md: 0 2px 5px rgba(0, 0, 0, 0.1);
+    --shadow-lg: 0 4px 10px rgba(0, 0, 0, 0.1);
+
+    /* --- Motion ------------------------------------------------------------ */
+    --transition-fast: 120ms ease;
+    --transition-base: 200ms ease;
+
+    /* --- Controls ----------------------------------------------------------
+       --hit-min is the minimum width/height for anything clickable. It is
+       raised on coarse pointers further down.
+       ---------------------------------------------------------------------- */
+    --hit-min: 32px;
+    --control-height: 36px;
+    --control-padding-y: var(--space-2);
+    --control-padding-x: var(--space-3);
+}
+
+@media (pointer: coarse) {
+    :root {
+        --hit-min: 44px;
+    }
+}
+
+/* ===========================================================================
+   Base
+   =========================================================================== */
+
+/* Form controls size predictably; a border-box input with width:100% can no
+   longer push its container (and therefore the page) sideways. Deliberately
+   *not* applied with a universal selector, so existing component geometry
+   (icon buttons, progress bars, popup chrome) is left exactly as it was. */
+input,
+select,
+textarea {
+    box-sizing: border-box;
+    font-family: inherit;
+}
+
+body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--color-bg-page);
+    color: var(--color-text);
+    line-height: var(--line-height-normal);
+}
+
 /* Global container styling */
 .app-container {
     margin: 0 auto;
-    padding: 20px;
-    font-family: 'Roboto', sans-serif;
-    background-color: #ffffff;
-    color: #333;
+    padding: var(--space-5);
+    max-width: 100%;
+    font-family: var(--font-sans);
+    background-color: var(--color-surface);
+    color: var(--color-text);
 }
 
 /* Title styling */
 h1 {
     text-align: center;
-    margin-bottom: 20px;
-    color: #444;
-    font-size: 28px;
-    font-weight: 600;
-    line-height: 1.4;
+    margin-bottom: var(--space-5);
+    color: var(--color-text);
+    font-size: var(--font-size-4xl);
+    font-weight: var(--font-weight-semibold);
+    line-height: var(--line-height-tight);
 }
 
 /* Flexbox row container */
@@ -23,65 +236,139 @@ h1 {
     justify-content: space-between;
     align-items: flex-start;
     flex-wrap: wrap;
-    gap: 20px;
-    margin-top: 20px;
+    gap: var(--space-5);
+    margin-top: var(--space-5);
+    min-width: 0;
 }
 
-/* Table styling */
+/* ===========================================================================
+   Tables
+   ---------------------------------------------------------------------------
+   Both data tables (Pipeline, Queue) live inside .table-wrapper, which is the
+   only element allowed to scroll sideways. The page itself must never scroll
+   horizontally, so wrappers are constrained to the width of their parent.
+   =========================================================================== */
+
 table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 14px;
-    background-color: #fff;
+    font-size: var(--font-size-lg);
+    background-color: var(--color-surface);
 }
 
 th,
 td {
-    padding: 12px 15px;
+    padding: var(--space-3) var(--space-4);
     text-align: center;
-    border: 1px solid #ddd;
+    border: 1px solid var(--color-border);
 }
 
 th {
-    background-color: #f2f2f2;
-    font-weight: 600;
-    color: #555;
+    background-color: var(--color-table-head-bg);
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-text);
 }
 
-/* Additional improvements for better structure */
-body {
-    margin: 0;
-    padding: 0;
-    background-color: #f5f5f5;
-    color: #333;
+/* Any horizontally scrollable region: keeps overflow inside the panel. */
+.table-wrapper,
+.scroll-x {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
 }
+
+/* ===========================================================================
+   Buttons and form controls
+   =========================================================================== */
 
 button {
-    font-size: 16px;
-    padding: 10px 15px;
-    border-radius: 5px;
+    font-family: inherit;
+    font-size: var(--font-size-lg);
+    padding: var(--space-2) var(--space-4);
+    min-height: var(--hit-min);
+    border-radius: var(--radius-md);
     border: none;
-    background-color: #007BFF;
-    color: #fff;
+    background-color: var(--color-primary);
+    color: var(--color-text-inverse);
     cursor: pointer;
-    transition: background-color 0.3s ease;
+    transition: background-color var(--transition-base);
 }
 
 button:hover {
-    background-color: #0056b3;
+    background-color: var(--color-primary-hover);
 }
 
+button:disabled,
+button[aria-disabled='true'] {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+/* ===========================================================================
+   Focus visibility
+   ---------------------------------------------------------------------------
+   A single, consistent keyboard focus ring for every interactive element,
+   including MUI's button base (which otherwise only shows a ripple).
+   Component stylesheets repeat the ring where a local rule would otherwise
+   win on specificity.
+   =========================================================================== */
+
+:is(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    summary,
+    [role='button'],
+    [tabindex]:not([tabindex='-1'])
+):focus-visible {
+    outline: var(--focus-ring-width) solid var(--color-focus);
+    outline-offset: var(--focus-ring-offset);
+}
+
+/* MUI buttons only render a ripple on keyboard focus, which is not a visible
+   focus indicator; give them the same ring as everything else. */
+.MuiButtonBase-root.Mui-focusVisible {
+    outline: var(--focus-ring-width) solid var(--color-focus);
+    outline-offset: var(--focus-ring-offset);
+}
+
+/* MUI text fields already draw a 2px focused border (4.6:1 against white), so
+   the generic rule above would only add a second rectangle inside it. */
+.MuiInputBase-input:focus-visible {
+    outline: none;
+}
+
+/* Screen-reader-only helper for labels that must not be shown visually. */
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+/* ===========================================================================
+   Footer
+   =========================================================================== */
+
 .footer {
-    background-color: #333;
-    color: white;
-    padding: 10px;
+    background-color: var(--color-footer-bg);
+    color: var(--color-text-inverse);
+    padding: var(--space-3);
     text-align: center;
     position: fixed;
     width: 100%;
     bottom: 0;
     left: 0;
     box-shadow: 0 -2px 5px rgba(0, 0, 0, 0.1);
-    font-size: 14px;
+    font-size: var(--font-size-lg);
 }
 
 .footer-content {
@@ -89,13 +376,15 @@ button:hover {
     margin: 0 auto;
 }
 
+/* Kept as-is: #4CAF50 on #333 measures 4.6:1, already AA. */
 .footer a {
-    color: #4CAF50;
+    color: var(--color-footer-link);
     text-decoration: none;
-    font-weight: bold;
+    font-weight: var(--font-weight-semibold);
 }
 
-.footer a:hover {
+.footer a:hover,
+.footer a:focus-visible {
     text-decoration: underline;
 }
 
@@ -103,143 +392,186 @@ button:hover {
     height: 100px;
 }
 
+/* Dialog title for the password prompt: still red (it flags a protected
+   action) but darkened from pure #f00 (4.0:1) to 5.6:1. */
 .password-form-title {
-    color: red;
-    font-weight: bold;
+    color: var(--status-error-text);
+    font-weight: var(--font-weight-bold);
 }
 
-/* Tab Navigation Styles */
+/* ===========================================================================
+   Tab navigation
+   =========================================================================== */
+
 .tab-navigation {
     display: flex;
     justify-content: center;
-    margin: 24px 0 12px 0;
+    flex-wrap: wrap;
+    margin: var(--space-6) 0 var(--space-3) 0;
     background: none;
     padding: 0;
 }
 
 .tab-button {
-    padding: 10px 28px 10px 28px;
+    padding: var(--space-3) var(--space-6);
     margin: 0 2px;
+    min-height: var(--hit-min);
     border: none;
     background: none;
-    color: #888;
-    font-size: 17px;
-    font-weight: 500;
+    /* was #888 - 3.5:1 on white; --color-text-muted is 6.3:1 */
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xl);
+    font-weight: var(--font-weight-medium);
     cursor: pointer;
     border-radius: 0;
     border-bottom: 2.5px solid transparent;
-    transition: color 0.2s, border-bottom 0.2s;
-    outline: none;
+    transition: color var(--transition-base), border-color var(--transition-base);
 }
 
 .tab-button:hover {
-    color: #ffffff;
+    /* Previously #ffffff, i.e. invisible on the white page background. */
+    color: var(--color-primary-text);
+    background: none;
+}
+
+.tab-button:focus-visible {
+    outline: var(--focus-ring-width) solid var(--color-focus);
+    outline-offset: -2px;
+    color: var(--color-primary-text);
 }
 
 .tab-button.active {
-    color: #1976d2;
-    border-bottom: 2.5px solid #1976d2;
-    font-weight: 600;
+    color: var(--color-primary-text);
+    border-bottom: 2.5px solid var(--color-primary);
+    font-weight: var(--font-weight-semibold);
     background: none;
 }
 
 .tab-content {
-    padding: 20px 0 0 0;
+    padding: var(--space-5) 0 0 0;
     min-height: 400px;
 }
 
-/* Media Queries for Mobile Compatibility */
-@media (max-width: 768px) {
-    /* Container */
+/* ===========================================================================
+   Responsive
+   ---------------------------------------------------------------------------
+   The layout is desktop-first; these steps tighten the rhythm as the viewport
+   narrows. Tables are never allowed to widen the page - .table-wrapper owns
+   the horizontal scroll.
+   =========================================================================== */
+
+/* Laptop / small desktop */
+@media (max-width: 1280px) {
     .app-container {
-        padding: 15px;
+        padding: var(--space-4);
     }
 
-    /* Title */
     h1 {
-        font-size: 24px;
-        margin-bottom: 15px;
-    }
-
-    /* Row Container */
-    .row-container {
-        flex-direction: column;
-        gap: 15px;
-        margin-top: 15px;
-    }
-
-    .component-box {
-        margin-bottom: 20px;
-    }
-
-    /* Table */
-    table {
-        font-size: 13px;
-        display: block; /* Allow table to scroll horizontally */
-        overflow-x: auto;
-        white-space: nowrap; /* Prevent text wrapping */
+        font-size: var(--font-size-3xl);
     }
 
     th,
     td {
-        padding: 8px 10px;
+        padding: var(--space-2) var(--space-3);
+    }
+}
+
+/* Tablet */
+@media (max-width: 900px) {
+    .app-container {
+        padding: var(--space-3);
     }
 
-    /* Button */
-    button {
-        font-size: 14px;
-        padding: 8px 12px;
+    h1 {
+        font-size: var(--font-size-3xl);
+        margin-bottom: var(--space-4);
     }
 
-    /* Footer */
+    .row-container {
+        flex-direction: column;
+        gap: var(--space-4);
+        margin-top: var(--space-4);
+    }
+
+    .component-box {
+        margin-bottom: var(--space-5);
+        min-width: 0;
+    }
+
+    table {
+        font-size: var(--font-size-md);
+    }
+
+    .tab-navigation {
+        margin-top: var(--space-4);
+    }
+
+    .tab-button {
+        padding: var(--space-2) var(--space-4);
+        font-size: var(--font-size-lg);
+    }
+
     .footer {
-        padding: 8px;
-        font-size: 12px;
+        padding: var(--space-2);
+        font-size: var(--font-size-sm);
     }
 
     .footer-content {
         max-width: 100%;
-        padding: 0 10px;
+        padding: 0 var(--space-3);
     }
 }
 
-@media (max-width: 480px) {
-    /* Container */
+/* Phone */
+@media (max-width: 600px) {
     .app-container {
-        padding: 10px;
+        padding: var(--space-2);
     }
 
-    /* Title */
     h1 {
-        font-size: 20px;
-        margin-bottom: 10px;
+        font-size: var(--font-size-2xl);
+        margin-bottom: var(--space-3);
     }
 
-    /* Row Container */
     .row-container {
-        gap: 10px;
-        margin-top: 10px;
+        gap: var(--space-3);
+        margin-top: var(--space-3);
     }
 
-    /* Table */
     table {
-        font-size: 12px;
+        font-size: var(--font-size-sm);
     }
 
     th,
     td {
-        padding: 6px 8px;
+        padding: var(--space-2);
     }
 
-    /* Button */
     button {
-        font-size: 13px;
-        padding: 6px 10px;
+        font-size: var(--font-size-md);
+        padding: var(--space-2) var(--space-3);
     }
 
-    /* Footer */
     .footer {
-        padding: 6px;
-        font-size: 11px;
+        padding: var(--space-2);
+        font-size: var(--font-size-xs);
+    }
+}
+
+/* ===========================================================================
+   Reduced motion
+   ---------------------------------------------------------------------------
+   Honour the OS setting for everything in the app, including third-party
+   (MUI / Chart.js) markup.
+   =========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
     }
 }

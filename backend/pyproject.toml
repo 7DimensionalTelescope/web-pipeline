@@ -1,0 +1,26 @@
+# Test configuration for the backend.
+#
+# This lives in pyproject.toml rather than pytest.ini because .gitignore has a
+# blanket `*.ini` rule (for wsgi.ini), which would silently keep a pytest.ini
+# out of the repository.
+
+[tool.pytest.ini_options]
+# Run from the backend/ directory:  python -m pytest -q
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+
+# `app` and `config` are imported as top-level modules, so backend/ must be on
+# sys.path. tests/conftest.py also does this, for the benefit of IDE runners.
+pythonpath = ["."]
+
+# --import-mode=importlib keeps tests/ off sys.path, so tests/_stub_pipeline is
+# only ever reachable through the explicit fallback in conftest.py.
+addopts = "--import-mode=importlib --strict-markers --strict-config -ra"
+
+markers = [
+    "integration: needs the live PostgreSQL database or the /lyman + /balmer NFS mounts; skipped unless RUN_INTEGRATION=1",
+]
+
+filterwarnings = ["ignore::DeprecationWarning"]

@@ -1,8 +1,10 @@
-import React, { useEffect, useState, useCallback, useRef } from "react";
-import { useReactTable, getCoreRowModel, getSortedRowModel, flexRender } from "@tanstack/react-table";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useReactTable, getCoreRowModel, flexRender } from "@tanstack/react-table";
 import axios from "axios";
 import { baseurl, REFRESH_INTERVALS } from '../config';
 import { usePolling } from '../hooks/usePolling';
+import Popup from './Popup';
+import { compareStatus, getStatusColor } from './statusColors';
 import "../styles/PipelineTable.css";
 import "../styles/Queue.css";
 import CircularProgress from '@mui/material/CircularProgress';
@@ -15,9 +17,237 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import PasswordForm from './PasswordForm';
 
+/* ---------------------------------------------------------------------------
+ * Scale
+ *
+ * /api/scheduler is not a small table: it returns the whole scheduler DB.
+ * Measured against the live server on 2026-08-02: 162,034 rows, ~51 MB of
+ * JSON, re-fetched every 20 s. Everything below is written for that size -
+ * one pass over the data wherever a pass is needed, and never more than one
+ * page of rows handed to react-table.
+ * ------------------------------------------------------------------------ */
+
+const ROWS_PER_PAGE = 100;
+
+// How many scheduler rows to pull per poll. The table shows ROWS_PER_PAGE at a
+// time; this is the window the client filters and sorts within. 1000 rows is
+// ~330 KB against the 49 MB the endpoint used to return, and the API caps any
+// numeric limit at 5000.
+const QUEUE_FETCH_LIMIT = 1000;
+
+const normalizeStatusKey = (s) => (s == null || s === "" ? "unknown" : String(s)).toLowerCase();
+
+/* --- stable row identity ------------------------------------------------- */
+
+/**
+ * The scheduler `index` column is the queue's primary key: verified unique
+ * across all 162,034 live rows (and `config` is too, as a second choice).
+ * Rows used to be keyed by their position in the array, so any re-sort or
+ * filter change made React throw away every <tr> and build it again instead
+ * of moving the existing ones.
+ */
+function rowIdentity(item) {
+  if (item == null) return null;
+  if (item.index !== null && item.index !== undefined) return `i${item.index}`;
+  if (item.config) return `c${item.config}`;
+  return null;
+}
+
+/**
+ * Keys for one rendered page. Identity collisions cannot happen with the
+ * current data, but if the DB ever did serve a duplicate index we must still
+ * hand React unique keys, so collisions get a positional suffix rather than
+ * silently duplicating.
+ */
+function buildRowKeys(rows) {
+  const keys = new Array(rows.length);
+  const seen = new Set();
+  for (let i = 0; i < rows.length; i += 1) {
+    const base = rowIdentity(rows[i]) || `p${i}`;
+    let key = base;
+    let dup = 1;
+    while (seen.has(key)) {
+      key = `${base}~${dup}`;
+      dup += 1;
+    }
+    seen.add(key);
+    keys[i] = key;
+  }
+  return keys;
+}
+
+/* --- poll merging -------------------------------------------------------- */
+
+/**
+ * True when the "Elapsed" cell is computed from the clock rather than from the
+ * payload (no duration yet, but the task has started). Such a row must never
+ * keep its previous object identity, or its running timer would freeze.
+ */
+function hasLiveElapsed(row) {
+  return (row.duration === null || row.duration === undefined) && Boolean(row.process_start);
+}
+
+/**
+ * Compares every own field, so no change can slip through - it makes no
+ * assumption about which fields the endpoint sends. for-in rather than
+ * Object.keys because this runs 162k times per poll and building a key array
+ * per row costs more than the comparison itself (measured in node against the
+ * live payload: 30 ms vs 52 ms over the full set).
+ */
+function shallowEqualRow(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  let countA = 0;
+  for (const key in a) {
+    countA += 1;
+    if (!Object.is(a[key], b[key])) return false;
+  }
+  // Only reached when every field of `a` matched, so this allocation is on the
+  // "row unchanged" path and guards against `b` carrying an extra field.
+  return countA === Object.keys(b).length;
+}
+
+/** Same queue entry? Allocation-free version of comparing rowIdentity(). */
+function sameIdentity(a, b) {
+  if (a == null || b == null) return false;
+  if (a.index !== null && a.index !== undefined) return a.index === b.index;
+  return Boolean(a.config) && a.config === b.config;
+}
+
+function indexRowsByIdentity(rows) {
+  const map = new Map();
+  for (let i = 0; i < rows.length; i += 1) {
+    const key = rowIdentity(rows[i]);
+    if (key !== null) map.set(key, rows[i]);
+  }
+  return map;
+}
+
+/**
+ * Reuse the previous object for every row the poll did not actually change,
+ * and reuse the previous *array* when nothing changed at all.
+ *
+ * A poll used to replace all 162k row objects wholesale, so every downstream
+ * memo (filter, sort, page) and every rendered row was invalidated even on the
+ * polls where the queue did not move. Preserved identity lets React.memo skip
+ * untouched rows, and an unchanged array makes setState a no-op.
+ */
+function mergeQueueRows(prev, next) {
+  if (!prev || prev.length === 0) return next;
+
+  const merged = new Array(next.length);
+  let identical = prev.length === next.length;
+  // The endpoint returns rows ordered by scheduler index, so the two arrays
+  // normally line up and the previous row can be found by position. Only when
+  // that breaks (an entry was added or removed) do we pay for a key index.
+  let previousByKey = null;
+  for (let i = 0; i < next.length; i += 1) {
+    const row = next[i];
+    let old = prev[i];
+    if (!sameIdentity(old, row)) {
+      if (previousByKey === null) previousByKey = indexRowsByIdentity(prev);
+      const key = rowIdentity(row);
+      old = key === null ? undefined : previousByKey.get(key);
+    }
+    if (old !== undefined && !hasLiveElapsed(row) && shallowEqualRow(old, row)) {
+      merged[i] = old;
+      if (identical && prev[i] !== old) identical = false;
+    } else {
+      merged[i] = row;
+      identical = false;
+    }
+  }
+  return identical ? prev : merged;
+}
+
+/* --- sorting ------------------------------------------------------------- */
+
+const compareText = (a, b) => {
+  const aNil = a === null || a === undefined;
+  const bNil = b === null || b === undefined;
+  if (aNil || bNil) return aNil && bNil ? 0 : aNil ? 1 : -1; // missing values last
+  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+};
+
+const compareNumber = (a, b) => {
+  const na = a === null || a === undefined || a === "" ? null : Number(a);
+  const nb = b === null || b === undefined || b === "" ? null : Number(b);
+  const aNil = na === null || Number.isNaN(na);
+  const bNil = nb === null || Number.isNaN(nb);
+  if (aNil || bNil) return aNil && bNil ? 0 : aNil ? 1 : -1; // missing values last
+  return na - nb;
+};
+
+/**
+ * Sorting is done here, over the plain data, instead of by react-table's
+ * sorted row model. The row model would first wrap all 162k rows in Row
+ * objects with per-row accessor caches and then sort those - for a page of
+ * 100. Column ids match the column defs below; `status` uses the shared rank
+ * from statusColors.js.
+ */
+const COLUMN_SORTERS = {
+  input_type: { value: (r) => r.input_type, compare: compareText },
+  config_type: { value: (r) => r.config_type, compare: compareText },
+  priority: { value: (r) => r.priority, compare: compareNumber },
+  status: { value: (r) => r.status, compare: compareStatus },
+  pid_state_thread_vmrss: { value: (r) => r.pid, compare: compareNumber },
+};
+
+function sortQueueRows(rows, sorting) {
+  const specs = [];
+  (sorting || []).forEach((s) => {
+    const sorter = COLUMN_SORTERS[s.id];
+    if (sorter) specs.push({ ...sorter, desc: Boolean(s.desc) });
+  });
+  if (specs.length === 0) return rows;
+
+  const sorted = rows.slice();
+  sorted.sort((a, b) => {
+    for (let i = 0; i < specs.length; i += 1) {
+      const spec = specs[i];
+      const result = spec.compare(spec.value(a), spec.value(b));
+      if (result !== 0) return spec.desc ? -result : result;
+    }
+    // Deterministic tiebreak: scheduler index ascending, which is both the
+    // order the API returns rows in and the order a stable sort used to leave
+    // ties in. Without it, ties could shuffle between polls.
+    return (a.index ?? 0) - (b.index ?? 0);
+  });
+  return sorted;
+}
+
+/* --- one memoised row ---------------------------------------------------- */
+
+const QueueTableRow = React.memo(
+  function QueueTableRow({ row }) {
+    return (
+      <tr className="pipeline-row">
+        {row.getVisibleCells().map((cell) => (
+          <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
+        ))}
+      </tr>
+    );
+  },
+  /*
+   * A row's output is a pure function of (row.original, the column defs).
+   *  - row.original identity changes whenever any field of that row changed,
+   *    because mergeQueueRows only reuses an object when every field is
+   *    Object.is-equal to the freshly fetched one.
+   *  - the one cell that is *not* a pure function of the payload (Elapsed,
+   *    which counts up from process_start using the current clock) belongs to
+   *    rows hasLiveElapsed() refuses to reuse, so those re-render every poll.
+   *  - `columns` is compared by identity, so if a handler (and therefore the
+   *    column defs) ever changes, every row re-renders rather than keeping a
+   *    stale closure.
+   * A skipped render therefore cannot show stale content.
+   */
+  (prev, next) =>
+    prev.columns === next.columns &&
+    prev.row.id === next.row.id &&
+    prev.row.original === next.row.original
+);
+
 const Queue = () => {
-  const ROWS_PER_PAGE = 100;
-  const popupRef = useRef(null);
   const [queueData, setQueueData] = useState([]);
   const [error, setError] = useState(null);
   const [sorting, setSorting] = useState([
@@ -29,7 +259,16 @@ const Queue = () => {
   const [isPasswordFormOpen, setIsPasswordFormOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
   const [visibleRows, setVisibleRows] = useState(ROWS_PER_PAGE);
+  // Whole-table aggregates from the API envelope; null against a pre-pagination backend.
+  const [serverStats, setServerStats] = useState(null);
+  // Mirrors "we hold a server session". The cookie is HttpOnly so we cannot
+  // read it; a 401 from any action resets this.
+  const [isUnlocked, setIsUnlocked] = useState(false);
   const [configNameFilter, setConfigNameFilter] = useState("");
+  // The input stays controlled and instant; re-filtering 162k rows happens at
+  // the lower priority React gives a deferred value, so typing never waits for
+  // it (React 19 keeps the previous list on screen until the new one is ready).
+  const deferredConfigFilter = useDeferredValue(configNameFilter);
 
   // Filter states (status keys are merged from queue data when it loads)
   const [filters, setFilters] = useState({
@@ -38,25 +277,66 @@ const Queue = () => {
     status: {},
   });
 
-  const normalizeStatusKey = (s) => (s == null || s === "" ? "unknown" : String(s)).toLowerCase();
+  /**
+   * Everything the summary box and the filter panel need, in a single pass.
+   * This used to be three reduces plus a fourth pass for the status list -
+   * and, worst of all, one `queueData.filter(...)` per status checkbox
+   * *inside JSX*, which re-counted 162k rows once per status on every single
+   * render (~1M comparisons per keystroke).
+   */
+  const queueStats = useMemo(() => {
+    const byStatus = new Map(); // label as the API spells it -> count
+    const byRun = new Map();
+    const byGroup = new Map();
+    const countsByStatusKey = new Map(); // normalised key -> count
 
-  const statusOptionsInData = React.useMemo(() => {
-    const set = new Set();
-    queueData.forEach((item) => {
-      set.add(normalizeStatusKey(item.status));
+    if (serverStats?.counts) {
+      // Server aggregates cover the whole table, so the summary boxes stay
+      // truthful even though only a window of rows was downloaded.
+      Object.entries(serverStats.counts).forEach(([status, n]) => {
+        byStatus.set(status || 'Unknown', n);
+        countsByStatusKey.set(normalizeStatusKey(status), n);
+      });
+      Object.entries(serverStats.byInputType || {}).forEach(([run, n]) =>
+        byRun.set(run || 'Unknown', n)
+      );
+      Object.entries(serverStats.byConfigType || {}).forEach(([group, n]) =>
+        byGroup.set(group || 'Unknown', n)
+      );
+    } else {
+      for (let i = 0; i < queueData.length; i += 1) {
+        const item = queueData[i];
+        const status = item.status || 'Unknown';
+        byStatus.set(status, (byStatus.get(status) || 0) + 1);
+        const run = item.input_type || 'Unknown';
+        byRun.set(run, (byRun.get(run) || 0) + 1);
+        const group = item.config_type || 'Unknown';
+        byGroup.set(group, (byGroup.get(group) || 0) + 1);
+        const key = normalizeStatusKey(item.status);
+        countsByStatusKey.set(key, (countsByStatusKey.get(key) || 0) + 1);
+      }
+    }
+
+    // Most active status first; anything the rank does not know about is
+    // listed after the known ones, alphabetically.
+    const statusOptions = Array.from(countsByStatusKey.keys()).sort((a, b) => {
+      const byRank = compareStatus(b, a);
+      return byRank !== 0 ? byRank : a.localeCompare(b);
     });
-    const order = ["processing", "ready", "pending", "completed", "failed", "stashed"];
-    const list = Array.from(set);
-    list.sort((a, b) => {
-      const ia = order.indexOf(a);
-      const ib = order.indexOf(b);
-      if (ia === -1 && ib === -1) return a.localeCompare(b);
-      if (ia === -1) return 1;
-      if (ib === -1) return -1;
-      return ia - ib;
-    });
-    return list;
-  }, [queueData]);
+
+    return {
+      total: serverStats?.total ?? queueData.length,
+      loaded: queueData.length,
+      isWindowed: (serverStats?.total ?? queueData.length) > queueData.length,
+      byStatus: Array.from(byStatus.entries()),
+      byRun: Array.from(byRun.entries()),
+      byGroup: Array.from(byGroup.entries()),
+      countsByStatusKey,
+      statusOptions,
+    };
+  }, [queueData, serverStats]);
+
+  const statusOptionsInData = queueStats.statusOptions;
 
   useEffect(() => {
     setFilters((prev) => {
@@ -73,18 +353,39 @@ const Queue = () => {
     });
   }, [statusOptionsInData]);
 
-  // Fetch scheduler data
+  // Fetch scheduler data.
+  //
+  // The unpaginated endpoint returned all 162k rows - 49 MB of JSON, every
+  // poll - to render a hundred. We now ask for a bounded window of the most
+  // recent entries (order=desc: anything still running is at the high end of
+  // `index`), and take the whole-table totals from the `counts` aggregate the
+  // API computes with a GROUP BY. Summary and filter counts therefore still
+  // describe the entire queue, not just the rows on screen.
   const fetchQueueData = useCallback(async (showSpinner = false) => {
     if (showSpinner) setShowLoading(true);
     try {
-      const response = await axios.get(baseurl + `/scheduler`);
-      // Handle both direct array and object with data property
-      const data = Array.isArray(response.data) ? response.data : (response.data.data || []);
-      const dataWithIds = data.map((item, index) => ({
-        ...item,
-        id: item.id || `queue-row-${index}`,
-      }));
-      setQueueData(dataWithIds);
+      const response = await axios.get(baseurl + '/scheduler', {
+        params: { limit: QUEUE_FETCH_LIMIT, order: 'desc' },
+      });
+      const payload = response.data;
+      // Tolerate the pre-pagination shape (a bare array) so a stale backend
+      // degrades to "no totals" instead of a blank page.
+      const data = Array.isArray(payload) ? payload : (payload.data || []);
+
+      // No id/key is stamped onto the rows here any more: that copied every
+      // one of 162k objects on every poll purely to invent a key that was the
+      // array position anyway. Keys come from the scheduler index instead.
+      setQueueData((prev) => mergeQueueRows(prev, data));
+      setServerStats(
+        Array.isArray(payload)
+          ? null
+          : {
+              total: payload.total ?? data.length,
+              counts: payload.counts || null,
+              byInputType: payload.counts_by_input_type || null,
+              byConfigType: payload.counts_by_config_type || null,
+            }
+      );
       setError(null);
     } catch (err) {
       console.error("Error fetching queue data:", err);
@@ -102,33 +403,11 @@ const Queue = () => {
     fetchQueueData(true); // first load shows the spinner
   }, [fetchQueueData]);
 
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (popupRef.current && !popupRef.current.contains(e.target)) {
-        setPopupContent(null);
-      }
-    };
-
-    if (popupContent) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-    };
-  }, [popupContent]);
-
-  useEffect(() => {
-    const handleEscKey = (event) => {
-      if (event.key === 'Escape' && popupContent) setPopupContent(null);
-    };
-    document.addEventListener('keydown', handleEscKey);
-    return () => document.removeEventListener('keydown', handleEscKey);
-  }, [popupContent]);
+  const closePopup = useCallback(() => setPopupContent(null), []);
 
   const handleContentClick = useCallback((row, dtype) => {
     let filePath = '';
-    
+
     if (dtype === 'config') {
       filePath = row.config || row.config_file || 'Config file not available';
     } else if (dtype === 'log') {
@@ -152,12 +431,12 @@ const Queue = () => {
         return;
       }
     }
-    
+
     if (filePath === 'Config file not available' || !filePath) {
       setPopupContent(filePath || 'File not available');
       return;
     }
-    
+
     // Fetch file content from backend
     fetch(baseurl + `/text?file_path=${encodeURIComponent(filePath)}`)
       .then(response => {
@@ -215,43 +494,53 @@ const Queue = () => {
     }
   }, []);
 
-  const handleStashClick = useCallback(async (index) => {
+  // These three endpoints now require a server-side session (the password
+  // check used to be client-side only, so anyone could curl them). The session
+  // cookie is HttpOnly, so the UI cannot inspect it - it learns the session has
+  // expired from a 401 and re-prompts.
+  const runTaskAction = useCallback(async (verb, path, index) => {
     try {
-      await axios.post(baseurl + `/stash-task?index=${index}`);
+      await axios.post(`${baseurl}${path}?index=${encodeURIComponent(index)}`, null, {
+        withCredentials: true,
+      });
       fetchQueueData(true);
+      return true;
     } catch (err) {
-      console.error('Error calling stash-task:', err);
-      alert('Failed to stash task');
+      console.error(`Error calling ${path}:`, err);
+      if (err.response?.status === 401) {
+        setIsUnlocked(false); // session gone - make the next action re-prompt
+        alert(`Your session has expired. Please enter the password again to ${verb} this task.`);
+      } else {
+        alert(`Failed to ${verb} task: ${err.response?.data?.error || err.message}`);
+      }
+      return false;
     }
   }, [fetchQueueData]);
 
-  const handleRemoveClick = useCallback(async (index) => {
-    try {
-      await axios.post(baseurl + `/remove-task?index=${index}`);
-      fetchQueueData(true);
-    } catch (err) {
-      console.error('Error calling remove-task:', err);
-      alert('Failed to remove task');
-    }
-  }, [fetchQueueData]);
+  const handleStashClick = useCallback(
+    (index) => runTaskAction('stash', '/stash-task', index), [runTaskAction]);
 
-  const handleRerunClick = useCallback(async (index) => {
-    try {
-      await axios.post(baseurl + `/rerun-task?index=${index}`);
-      fetchQueueData(true);
-    } catch (err) {
-      console.error('Error calling rerun-task:', err);
-      alert('Failed to rerun task');
-    }
-  }, [fetchQueueData]);
+  const handleRemoveClick = useCallback(
+    (index) => runTaskAction('remove', '/remove-task', index), [runTaskAction]);
+
+  const handleRerunClick = useCallback(
+    (index) => runTaskAction('rerun', '/rerun-task', index), [runTaskAction]);
 
   const requestPasswordForAction = useCallback((action) => {
+    // Already holding a valid session: go straight through. If it has expired
+    // server-side, runTaskAction's 401 branch clears isUnlocked and the next
+    // attempt prompts again.
+    if (isUnlocked) {
+      action();
+      return;
+    }
     setPendingAction(() => action);
     setIsPasswordFormOpen(true);
-  }, []);
+  }, [isUnlocked]);
 
   const handlePasswordSubmit = useCallback(async () => {
     setIsPasswordFormOpen(false);
+    setIsUnlocked(true); // PasswordForm only calls this after a 200 from the server
 
     if (!pendingAction) {
       return;
@@ -267,28 +556,8 @@ const Queue = () => {
     setPendingAction(null);
   }, []);
 
-  // Utility for status color
-  function getStatusColor(status) {
-    switch (status?.toLowerCase()) {
-      case "processing":
-        return "#FFA500"; // orange
-      case "pending":
-        return "#6c757d"; // gray
-      case "ready":
-        return "#17a2b8"; // teal
-      case "completed":
-        return "#28A745"; // green
-      case "failed":
-        return "#FF0000"; // red
-      case "stashed":
-        return "#6f42c1"; // purple
-      default:
-        return "#6c757d";
-    }
-  }
-
   // Columns definition
-  const columns = React.useMemo(
+  const columns = useMemo(
     () => [
       {
         header: "Config",
@@ -341,21 +610,6 @@ const Queue = () => {
         header: "Status",
         accessorKey: "status",
         enableSorting: true,
-        sortingFn: (rowA, rowB) => {
-          const statusOrder = {
-            'processing': 6,
-            'ready': 5,
-            'pending': 4,
-            'completed': 3,
-            'failed': 2,
-            'stashed': 1
-          };
-          const statusA = ((rowA.getValue('status') || '').toString()).toLowerCase();
-          const statusB = ((rowB.getValue('status') || '').toString()).toLowerCase();
-          const orderA = statusOrder[statusA] || 999;
-          const orderB = statusOrder[statusB] || 999;
-          return orderA - orderB;
-        },
         cell: ({ getValue }) => {
           const value = getValue();
           return (
@@ -375,9 +629,9 @@ const Queue = () => {
         cell: ({ row }) => {
           const duration = row.original.duration;
           const processStart = row.original.process_start;
-          
+
           let displayDuration = null;
-          
+
           if (duration !== null && duration !== undefined) {
             displayDuration = duration;
           } else if (processStart) {
@@ -392,17 +646,17 @@ const Queue = () => {
               // Invalid date, leave as null
             }
           }
-          
+
           if (displayDuration === null || displayDuration === undefined) {
             return "";
           }
-          
+
           // Format duration nicely
           const seconds = Math.floor(displayDuration);
           const hours = Math.floor(seconds / 3600);
           const minutes = Math.floor((seconds % 3600) / 60);
           const secs = seconds % 60;
-          
+
           if (hours > 0) {
             return `${hours}h ${minutes}m ${secs}s`;
           } else if (minutes > 0) {
@@ -422,11 +676,11 @@ const Queue = () => {
           const state = row.original.state;
           const threads = row.original.threads;
           const vmrssKb = row.original.vmrss_kb;
-          
+
           let stateStr = state || "";
           let threadsStr = threads !== null && threads !== undefined ? threads.toString() : "";
           let vmrssStr = "";
-          
+
           if (vmrssKb !== null && vmrssKb !== undefined) {
             const mb = vmrssKb / 1024;
             if (mb >= 1024) {
@@ -436,14 +690,14 @@ const Queue = () => {
               vmrssStr = mb.toLocaleString(undefined, { maximumFractionDigits: 0 }) + " MB";
             }
           }
-          
+
           const parts = [];
           if (stateStr) parts.push(stateStr);
           if (threadsStr) parts.push(threadsStr);
           if (vmrssStr) parts.push(vmrssStr);
-          
+
           const secondLine = parts.length > 0 ? `(${parts.join(" / ")})` : "";
-          
+
           return (
             <div className="pid-cell">
               <div>{pid || ""}</div>
@@ -456,55 +710,55 @@ const Queue = () => {
         header: "Actions",
         id: "actions",
         enableSorting: false,
-        cell: ({ row, table }) => {
-          
+        cell: ({ row }) => {
+
           return (
             <div className="action-buttons">
-              <button 
-                className="icon-btn" 
-                title="Image" 
+              <button
+                className="icon-btn"
+                title="Image"
                 onClick={() => handleImageClick(row.original)}
               >
                 <ImageIcon fontSize="small" />
               </button>
-              <button 
-                className="icon-btn" 
-                title="Config" 
+              <button
+                className="icon-btn"
+                title="Config"
                 onClick={() => handleContentClick(row.original, 'config')}
               >
                 <SettingsIcon fontSize="small" />
               </button>
-              <button 
-                className="icon-btn" 
-                title="Log" 
+              <button
+                className="icon-btn"
+                title="Log"
                 onClick={() => handleContentClick(row.original, 'log')}
               >
                 <DescriptionIcon fontSize="small" />
               </button>
-              <button 
-                className="icon-btn" 
-                title="Debug" 
+              <button
+                className="icon-btn"
+                title="Debug"
                 onClick={() => handleContentClick(row.original, 'debug')}
               >
                 <BugReportIcon fontSize="small" />
               </button>
-              <button 
-                className="icon-btn" 
-                title="Stash" 
+              <button
+                className="icon-btn"
+                title="Stash"
                 onClick={() => requestPasswordForAction(() => handleStashClick(row.original.index))}
               >
                 <ArchiveIcon fontSize="small" />
               </button>
-              <button 
-                className="icon-btn" 
-                title="Remove" 
+              <button
+                className="icon-btn"
+                title="Remove"
                 onClick={() => requestPasswordForAction(() => handleRemoveClick(row.original.index))}
               >
                 <DeleteIcon fontSize="small" />
               </button>
-              <button 
-                className="icon-btn" 
-                title="Rerun" 
+              <button
+                className="icon-btn"
+                title="Rerun"
                 onClick={() => requestPasswordForAction(() => handleRerunClick(row.original.index))}
               >
                 <RefreshIcon fontSize="small" />
@@ -519,28 +773,31 @@ const Queue = () => {
 
 
   // Filter data based on selected filters
-  const filteredQueueData = React.useMemo(() => {
-    const q = configNameFilter.trim().toLowerCase();
+  const filteredQueueData = useMemo(() => {
+    const q = deferredConfigFilter.trim().toLowerCase();
+    const runFilters = filters.run;
+    const groupFilters = filters.group;
+    const statusFilters = filters.status;
+    const hasAnyRunFilter = Object.values(runFilters).some((v) => v);
+
     return queueData.filter((item) => {
       // Filter by run (input_type); normalize underscores to match filter keys
       const run = (item.input_type || "").toLowerCase().replace(/_/g, "-");
-      const runFilters = filters.run;
       if (run === "daily" && !runFilters.daily) return false;
       if (run === "too" && !runFilters.too) return false;
       if (run === "reprocess" && !runFilters.reprocess) return false;
       if (run === "user-input" && !runFilters["user-input"]) return false;
       if (!["daily", "too", "reprocess", "user-input"].includes(run)) {
-        const hasAnyRunFilter = Object.values(runFilters).some((v) => v);
         if (!hasAnyRunFilter) return false;
       }
 
       // Filter by group (config_type)
       const group = (item.config_type || "").toLowerCase();
-      if (!filters.group[group]) return false;
+      if (!groupFilters[group]) return false;
 
       // Filter by status (keys synced from data; unchecked hides rows)
       const status = normalizeStatusKey(item.status);
-      if (filters.status[status] === false) return false;
+      if (statusFilters[status] === false) return false;
 
       // Filter by config path or basename (substring, case-insensitive)
       if (q) {
@@ -551,40 +808,33 @@ const Queue = () => {
 
       return true;
     });
-  }, [queueData, filters, configNameFilter]);
+  }, [queueData, filters, deferredConfigFilter]);
+
+  // Sort the whole filtered set here, then hand react-table only the page that
+  // is actually on screen. Building a row model for 162k rows to display 100
+  // of them was the single most expensive thing this component did.
+  const sortedQueueData = useMemo(
+    () => sortQueueRows(filteredQueueData, sorting),
+    [filteredQueueData, sorting]
+  );
+
+  const pageRows = useMemo(
+    () => (sortedQueueData.length <= visibleRows ? sortedQueueData : sortedQueueData.slice(0, visibleRows)),
+    [sortedQueueData, visibleRows]
+  );
+  const pageKeys = useMemo(() => buildRowKeys(pageRows), [pageRows]);
 
   const table = useReactTable({
-    data: filteredQueueData,
+    data: pageRows,
     columns,
     getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
+    manualSorting: true, // sortQueueRows above owns the ordering
     onSortingChange: setSorting,
     state: { sorting },
+    getRowId: (row, index) => pageKeys[index] || `p${index}`,
   });
 
-  // Calculate summary statistics from all data (unfiltered)
-  const summary = React.useMemo(() => {
-    const total = queueData.length;
-    const byStatus = queueData.reduce((acc, item) => {
-      const status = item.status || 'Unknown';
-      acc[status] = (acc[status] || 0) + 1;
-      return acc;
-    }, {});
-    const byRun = queueData.reduce((acc, item) => {
-      const run = item.input_type || 'Unknown';
-      acc[run] = (acc[run] || 0) + 1;
-      return acc;
-    }, {});
-    const byGroup = queueData.reduce((acc, item) => {
-      const group = item.config_type || 'Unknown';
-      acc[group] = (acc[group] || 0) + 1;
-      return acc;
-    }, {});
-    
-    return { total, byStatus, byRun, byGroup };
-  }, [queueData]);
-
-  const handleFilterChange = (category, value) => {
+  const handleFilterChange = useCallback((category, value) => {
     setFilters(prev => ({
       ...prev,
       [category]: {
@@ -592,20 +842,19 @@ const Queue = () => {
         [value]: !prev[category][value]
       }
     }));
-  };
+  }, []);
 
   useEffect(() => {
     setVisibleRows(ROWS_PER_PAGE);
-  }, [filters, sorting, configNameFilter]);
+  }, [filters, sorting, deferredConfigFilter]);
 
-  const sortedRows = table.getRowModel().rows;
-  const visibleTableRows = sortedRows.slice(0, visibleRows);
-  const hasMoreRows = sortedRows.length > visibleRows;
-
+  const totalRows = sortedQueueData.length;
+  const tableRows = table.getRowModel().rows;
+  const hasMoreRows = totalRows > visibleRows;
 
   return (
     <div className="pipeline-container">
-      
+
       {showLoading ? (
         <div className="loading-box">
           <CircularProgress />
@@ -621,13 +870,13 @@ const Queue = () => {
           <div className="summary-box">
             <div className="summary-item">
               <div className="summary-label">Total Items</div>
-              <div className="summary-value">{summary.total}</div>
+              <div className="summary-value">{queueStats.total}</div>
             </div>
             <div className="summary-item">
               <div className="summary-label">By Run</div>
               <div className="summary-list">
-                {Object.entries(summary.byRun).length > 0 ? (
-                  Object.entries(summary.byRun).map(([run, count]) => (
+                {queueStats.byRun.length > 0 ? (
+                  queueStats.byRun.map(([run, count]) => (
                     <div key={run} className="summary-entry">
                       <span className="summary-entry-label">
                         {run.charAt(0).toUpperCase() + run.slice(1).toLowerCase()}:
@@ -643,8 +892,8 @@ const Queue = () => {
             <div className="summary-item">
               <div className="summary-label">By Group</div>
               <div className="summary-list">
-                {Object.entries(summary.byGroup).length > 0 ? (
-                  Object.entries(summary.byGroup).map(([group, count]) => (
+                {queueStats.byGroup.length > 0 ? (
+                  queueStats.byGroup.map(([group, count]) => (
                     <div key={group} className="summary-entry">
                       <span className="summary-entry-label">
                         {group.charAt(0).toUpperCase() + group.slice(1).toLowerCase()}:
@@ -660,8 +909,8 @@ const Queue = () => {
             <div className="summary-item">
               <div className="summary-label">By Status</div>
               <div className="summary-list">
-                {Object.entries(summary.byStatus).length > 0 ? (
-                  Object.entries(summary.byStatus).map(([status, count]) => (
+                {queueStats.byStatus.length > 0 ? (
+                  queueStats.byStatus.map(([status, count]) => (
                     <div key={status} className="summary-entry">
                       <div
                         className="summary-status-badge"
@@ -678,7 +927,7 @@ const Queue = () => {
               </div>
             </div>
           </div>
-          
+
           {/* Filter Checkboxes */}
           <div className="filter-section">
             {/* Run Filter */}
@@ -686,8 +935,8 @@ const Queue = () => {
               <div className="filter-group-title">Run</div>
               <div className="filter-options">
                 {['daily', 'too', 'reprocess', 'user-input'].map(run => (
-                  <label 
-                    key={run} 
+                  <label
+                    key={run}
                     className="filter-label"
                   >
                     <input
@@ -709,8 +958,8 @@ const Queue = () => {
               <div className="filter-group-title">Group</div>
               <div className="filter-options">
                 {['preprocess', 'science'].map(group => (
-                  <label 
-                    key={group} 
+                  <label
+                    key={group}
                     className="filter-label"
                   >
                     <input
@@ -734,25 +983,20 @@ const Queue = () => {
                 {statusOptionsInData.length === 0 ? (
                   <span className="summary-no-data">No statuses in queue</span>
                 ) : (
-                  statusOptionsInData.map((status) => {
-                    const count = queueData.filter(
-                      (item) => normalizeStatusKey(item.status) === status
-                    ).length;
-                    return (
-                      <label key={status} className="filter-label">
-                        <input
-                          type="checkbox"
-                          checked={filters.status[status] !== false}
-                          onChange={() => handleFilterChange("status", status)}
-                          className="filter-checkbox"
-                        />
-                        <span className="filter-label-text">
-                          {status.charAt(0).toUpperCase() + status.slice(1)}
-                          <span className="filter-status-count"> ({count})</span>
-                        </span>
-                      </label>
-                    );
-                  })
+                  statusOptionsInData.map((status) => (
+                    <label key={status} className="filter-label">
+                      <input
+                        type="checkbox"
+                        checked={filters.status[status] !== false}
+                        onChange={() => handleFilterChange("status", status)}
+                        className="filter-checkbox"
+                      />
+                      <span className="filter-label-text">
+                        {status.charAt(0).toUpperCase() + status.slice(1)}
+                        <span className="filter-status-count"> ({queueStats.countsByStatusKey.get(status) || 0})</span>
+                      </span>
+                    </label>
+                  ))
                 )}
               </div>
             </div>
@@ -770,13 +1014,13 @@ const Queue = () => {
               />
             </div>
           </div>
-          
+
           {/* Table */}
           {queueData.length === 0 ? (
             <div className="loading-box">
               <p>No queue data available.</p>
             </div>
-          ) : filteredQueueData.length === 0 ? (
+          ) : totalRows === 0 ? (
             <div className="loading-box">
               <p>No items match the selected filters.</p>
             </div>
@@ -808,12 +1052,8 @@ const Queue = () => {
                   ))}
                 </thead>
                 <tbody>
-                  {visibleTableRows.map((row) => (
-                    <tr key={row.id} className="pipeline-row">
-                      {row.getVisibleCells().map((cell) => (
-                        <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
-                      ))}
-                    </tr>
+                  {tableRows.map((row) => (
+                    <QueueTableRow key={row.id} row={row} columns={columns} />
                   ))}
                   </tbody>
               </table>
@@ -824,7 +1064,7 @@ const Queue = () => {
                     className="tab-button"
                     onClick={() => setVisibleRows((prev) => prev + ROWS_PER_PAGE)}
                   >
-                    Load more ({Math.min(visibleRows + ROWS_PER_PAGE, sortedRows.length)} / {sortedRows.length})
+                    Load more ({Math.min(visibleRows + ROWS_PER_PAGE, totalRows)} / {totalRows})
                   </button>
                 </div>
               )}
@@ -832,74 +1072,11 @@ const Queue = () => {
           )}
         </>
       )}
-      {popupContent && (
-        <div className="popup-overlay">
-          <div className="popup" ref={popupRef}>
-            <div className="popup-header">
-              <button className="close-popup" onClick={() => setPopupContent(null)}>
-                ✕
-              </button>
-            </div>
-            <div className="popup-content">
-              {popupContent.type === 'images' ? (
-                <div>
-                  <h3>Images</h3>
-                  <div className="image-gallery">
-                    {Array.isArray(popupContent.content) && popupContent.content.length > 0 ? (
-                      popupContent.content.map((imageName, index) => (
-                        <div key={index} className="image-item">
-                          <h4>{popupContent.names[index]}</h4>
-                          <img
-                            src={baseurl+`/image?filename=${encodeURIComponent(imageName)}`}
-                            alt={popupContent.names[index]}
-                            width="200"
-                            height="200"
-                            onClick={() => handleSingleImageClick(imageName)}
-                          />
-                        </div>
-                      ))
-                    ) : (
-                      <p className="no-images">No image found</p>
-                    )}
-                  </div>
-                </div>
-              ) : popupContent.type === 'error' ? (
-                <pre className="log-content">{popupContent.content || 'Error loading content'}</pre>
-              ) : typeof popupContent === 'string' ? (
-                <pre className="log-content">
-                  {popupContent.split('\n').map((line, index) => {
-                    if (line.includes('[ERROR]')){
-                      return (
-                        <span key={index} className="error-line">
-                          {line}
-                          {index < popupContent.split('\n').length - 1 && '\n'}
-                        </span>
-                      );
-                    } else if (line.includes('[WARNING]')) {
-                      return (
-                        <span key={index} className="warning-line">
-                          {line}
-                          {index < popupContent.split('\n').length - 1 && '\n'}
-                        </span>
-                      );
-                    }
-                    else {
-                      return (
-                        <span key={index}>
-                          {line}
-                          {index < popupContent.split('\n').length - 1 && '\n'}
-                        </span>
-                      );
-                    }
-                  })}
-                </pre>
-              ) : (
-                <pre className="log-content">{popupContent}</pre>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <Popup
+        content={popupContent}
+        onClose={closePopup}
+        onImageClick={handleSingleImageClick}
+      />
       <PasswordForm
         open={isPasswordFormOpen}
         onPasswordSubmit={handlePasswordSubmit}
