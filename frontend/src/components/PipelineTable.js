@@ -16,6 +16,99 @@ import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import SubdirectoryArrowRightIcon from '@mui/icons-material/SubdirectoryArrowRight';
 import CircularProgress from '@mui/material/CircularProgress';
+import IconButton from '@mui/material/IconButton';
+
+/** Normalized filter key for matching API / grid / row data. */
+function normFilterKey(f) {
+  return f == null || f === "" ? "" : String(f).trim().toLowerCase();
+}
+
+function buildFilterOrderIndex(allFilters) {
+  return Object.fromEntries((allFilters || []).map((f, i) => [normFilterKey(f), i]));
+}
+
+/** Mini-table: rows of 10 narrow/wide slots (padded), then one broad row with colSpan 2 per cell. */
+function buildFilterMiniTableGrid(narrowAndWide, broadFilters) {
+  const rows = [];
+  const narrow = narrowAndWide || [];
+  for (let i = 0; i < narrow.length; i += 10) {
+    rows.push([...narrow.slice(i, i + 10)]);
+  }
+  if (rows.length > 0) {
+    const last = rows[rows.length - 1];
+    while (last.length < 10) {
+      last.push(null);
+    }
+  }
+  const broad = broadFilters?.length ? [...broadFilters] : ["u", "g", "r", "i", "z"];
+  rows.push(broad);
+  return rows;
+}
+
+function sortFilters(filters, orderIndex) {
+  const idx = orderIndex || {};
+  const unique = [...new Set((filters || []).map((x) => String(x).trim()).filter(Boolean))];
+  return unique.sort((a, b) => {
+    const ka = normFilterKey(a);
+    const kb = normFilterKey(b);
+    const ia = idx[ka];
+    const ib = idx[kb];
+    if (ia !== undefined && ib !== undefined && ia !== ib) return ia - ib;
+    if (ia !== undefined && ib === undefined) return -1;
+    if (ia === undefined && ib !== undefined) return 1;
+    return String(a).localeCompare(String(b), undefined, { numeric: true });
+  });
+}
+
+function compareFiltersByObservationOrder(a, b, orderIndex) {
+  const idx = orderIndex || {};
+  const ka = normFilterKey(a);
+  const kb = normFilterKey(b);
+  const ia = idx[ka];
+  const ib = idx[kb];
+  if (ia !== undefined && ib !== undefined && ia !== ib) return ia - ib;
+  if (ia !== undefined && ib === undefined) return -1;
+  if (ia === undefined && ib !== undefined) return 1;
+  return String(a).localeCompare(String(b), undefined, { numeric: true });
+}
+
+/** Used when /api/filter-definitions is unavailable; mirrors observation.py composition. */
+const FALLBACK_FILTER_DEFS = (() => {
+  const WIDE = ["m375w", "m425w", "m466w", "m692w", "m710w", "m769w", "m832w"];
+  const SECOND = ["m386", "m438", "m483", "m512", "m534", "m561", "m586", "m615", "m640", "m661"];
+  const FIRST = [];
+  for (let wav = 400; wav < 900; wav += 25) {
+    FIRST.push(`m${wav}`);
+  }
+  const MEDIUM = [...new Set([...FIRST, ...SECOND])].sort();
+  const BROAD = ["u", "g", "r", "i", "z"];
+  const narrow = [...new Set([...MEDIUM, ...WIDE])].sort();
+  return {
+    all_filters: [...narrow, ...BROAD],
+    broad_filters: BROAD,
+    narrow_and_wide: narrow,
+  };
+})();
+
+function computeFilterLayout(defs) {
+  const allFilters = defs?.all_filters ?? [];
+  const broadFilters =
+    defs?.broad_filters?.length > 0 ? defs.broad_filters : ["u", "g", "r", "i", "z"];
+  let narrow = defs?.narrow_and_wide;
+  if (!Array.isArray(narrow) || narrow.length === 0) {
+    const broadKeys = new Set(broadFilters.map(normFilterKey));
+    narrow = allFilters.filter((f) => !broadKeys.has(normFilterKey(f)));
+  }
+  const orderSource =
+    allFilters.length > 0 ? allFilters : [...narrow, ...broadFilters];
+  return {
+    allFilters: orderSource,
+    broadFilters,
+    narrowAndWide: narrow,
+    orderIndex: buildFilterOrderIndex(orderSource),
+    miniGrid: buildFilterMiniTableGrid(narrow, broadFilters),
+  };
+}
 
 const PipelineTable = ({ initialDate }) => {
   const popupRef = useRef(null);
@@ -30,7 +123,38 @@ const PipelineTable = ({ initialDate }) => {
   const [commentAuthor, setCommentAuthor] = useState("");
   // Removed selectedUnits, units, unitLabels, and related handlers
   const [showLoading, setShowLoading] = useState(true);
-  
+  const [filterDefs, setFilterDefs] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    axios
+      .get(baseurl + "filter-definitions")
+      .then((res) => {
+        if (cancelled) return;
+        const { all_filters, broad_filters, narrow_and_wide } = res.data || {};
+        if (Array.isArray(all_filters) && all_filters.length > 0) {
+          setFilterDefs({
+            all_filters,
+            broad_filters: Array.isArray(broad_filters) ? broad_filters : undefined,
+            narrow_and_wide: Array.isArray(narrow_and_wide) ? narrow_and_wide : undefined,
+          });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.warn("PipelineTable: filter-definitions unavailable, using fallback", err?.message || err);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const filterLayout = useMemo(
+    () => computeFilterLayout(filterDefs || FALLBACK_FILTER_DEFS),
+    [filterDefs]
+  );
+
   // Update selectedDate when initialDate prop changes
   useEffect(() => {
     if (initialDate) {
@@ -55,14 +179,16 @@ const PipelineTable = ({ initialDate }) => {
     } finally {
       if (showSpinner) setShowLoading(false);
     }
-  }, [baseurl]);
+  }, []);
 
   // Fetch masterframe images data
   const fetchMasterframeData = useCallback(async (date, showSpinner = false) => {
     if (showSpinner) setShowLoading(true);
     try {
       const response = await axios.get(baseurl+`/masterframe-status?date=${date}`);
-      const dataWithIds = response.data.map((item, index) => ({
+      const raw = response.data;
+      const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
+      const dataWithIds = list.map((item, index) => ({
         ...item,
         id: item.id || `masterframe-row-${index}`,
       }));
@@ -74,7 +200,7 @@ const PipelineTable = ({ initialDate }) => {
     } finally {
       if (showSpinner) setShowLoading(false);
     }
-  }, [baseurl]);
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -100,31 +226,29 @@ const PipelineTable = ({ initialDate }) => {
     return () => document.removeEventListener('keydown', handleEscKey);
   }, [popupContent]);
 
+  const refreshData = useCallback(() => {
+    setShowLoading(true);
+    return Promise.all([
+      fetchPipelineData(selectedDate, true),
+      fetchMasterframeData(selectedDate, true),
+    ]).then(() => setShowLoading(false));
+  }, [selectedDate, fetchPipelineData, fetchMasterframeData]);
+
   // On date change, show spinner and fetch with showSpinner=true
   useEffect(() => {
-    setShowLoading(true);
-    Promise.all([
-      fetchPipelineData(selectedDate, true),
-      fetchMasterframeData(selectedDate, true)
-    ]).then(() => setShowLoading(false));
-    // Set up interval for background polling (no spinner)
-    const interval = setInterval(() => {
-      fetchPipelineData(selectedDate, false);
-      fetchMasterframeData(selectedDate, false);
-    }, 10000);
-    return () => clearInterval(interval);
-  }, [selectedDate, fetchPipelineData, fetchMasterframeData]);
+    refreshData();
+  }, [selectedDate, refreshData]);
 
   // Wrap buildQueryString in useCallback
   const buildQueryString = useCallback((row, extraParams = {}) => {
-    // Convert run_date from GMT format to YYYY-MM-DD format
-    const dateStr = row.run_date ? new Date(row.run_date).toISOString().slice(0, 10) : '';
+    // Convert nightdate from GMT format to YYYY-MM-DD format
+    const dateStr = row.nightdate ? new Date(row.nightdate).toISOString().slice(0, 10) : '';
     
     const baseParams = {
-      date: dateStr,
-      obj: row.obj,
+      nightdate: dateStr,
+      obj: row.object,
       unit: row.unit,
-      filt: row.filt,
+      filt: row.filter,
       ...extraParams
     };
     return new URLSearchParams(baseParams).toString();
@@ -150,8 +274,8 @@ const PipelineTable = ({ initialDate }) => {
   const groupedPipelineData = useMemo(() => {
     const groups = {};
     filteredPipelineData.forEach(row => {
-      if (!groups[row.obj]) groups[row.obj] = [];
-      groups[row.obj].push(row);
+      if (!groups[row.object]) groups[row.object] = [];
+      groups[row.object].push(row);
     });
     return groups;
   }, [filteredPipelineData]);
@@ -167,7 +291,7 @@ const PipelineTable = ({ initialDate }) => {
     } else if (dtype === 'log') {
       filePath = row.log_file || 'Log file not available';
     } else if (dtype === 'debug') {
-      filePath = row.debug_file || 'Debug file not available';
+      filePath = row.debug_log_file || 'Debug file not available';
     } else if (dtype === 'comments') {
       filePath = row.comments_file || 'Comments file not available';
     }
@@ -308,7 +432,7 @@ const PipelineTable = ({ initialDate }) => {
     () => [
       {
         header: "Date",
-        accessorKey: "run_date",
+        accessorKey: "nightdate",
         cell: ({ getValue }) => {
           const value = getValue();
           return value ? format(new Date(value), "yyyy-MM-dd") : "N/A";
@@ -322,15 +446,17 @@ const PipelineTable = ({ initialDate }) => {
         enableSorting: false,
         cell: ({ getValue, row }) => {
           const value = getValue();
-          if (!value) return null;
-          return (
-            <div
-              className="masterframe-status-badge"
-              onClick={() => handleMasterframeButtonClick(row.original, "bias", "")}
-            >
-              Available
-            </div>
-          );
+          if (value === true) {
+            return (
+              <div
+                className="masterframe-status-badge"
+                onClick={() => handleMasterframeButtonClick(row.original, "bias", "")}
+              >
+                Available
+              </div>
+            );
+          }
+          return null;
         },
       },
       {
@@ -341,10 +467,11 @@ const PipelineTable = ({ initialDate }) => {
           const value = getValue();
           let exposures = [];
 
-          if (typeof value === "string") {
-            exposures = value.split(",");
-          } else if (Array.isArray(value)) {
+          if (Array.isArray(value)) {
             exposures = value;
+          } else if (typeof value === "string") {
+            // Handle legacy string format (comma-separated)
+            exposures = value.split(",");
           }
 
           if (!exposures || exposures.length === 0) {
@@ -356,9 +483,9 @@ const PipelineTable = ({ initialDate }) => {
                 <div
                   key={index}
                   className="masterframe-status-badge-exposure"
-                  onClick={() => handleMasterframeButtonClick(row.original, "dark", exposure)}
+                  onClick={() => handleMasterframeButtonClick(row.original, "dark", String(exposure))}
                 >
-                  {exposure.trim()}
+                  {typeof exposure === 'number' ? exposure.toFixed(1) : String(exposure).trim()}
                 </div>
               ))}
             </div>
@@ -373,12 +500,13 @@ const PipelineTable = ({ initialDate }) => {
           const value = getValue();
           let filters = [];
 
-          if (typeof value === "string") {
-            filters = value.split(",");
-          } else if (Array.isArray(value)) {
+          if (Array.isArray(value)) {
             filters = value;
+          } else if (typeof value === "string") {
+            // Handle legacy string format (comma-separated)
+            filters = value.split(",");
           }
-          filters = sortFilters(filters);
+          filters = sortFilters(filters, filterLayout.orderIndex);
 
           if (!filters || filters.length === 0) {
             return null;
@@ -389,9 +517,9 @@ const PipelineTable = ({ initialDate }) => {
                 <div
                   key={index}
                   className="masterframe-status-badge-exposure"
-                  onClick={() => handleMasterframeButtonClick(row.original, "flat", filter)}
+                  onClick={() => handleMasterframeButtonClick(row.original, "flat", String(filter).trim())}
                 >
-                  {filter.trim()}
+                  {String(filter).trim()}
                 </div>
               ))}
             </div>
@@ -402,13 +530,13 @@ const PipelineTable = ({ initialDate }) => {
         header: <WarningIcon fontSize="small" />,
         accessorKey: "warnings",
         cell: ({ getValue, row }) => {
-          const value = getValue() || 0;
-          return value > 0 ? (
+          const warningsInfo = formatWarnings(getValue());
+          return warningsInfo.count > 0 ? (
             <span className="warning-indicator"
               onClick={() => handleContentClick(row.original, "log", true)}
             >
               <WarningIcon fontSize="small" className="warning-icon" />
-              <span className="warning-text">{value}</span>
+              <span className="warning-text">{warningsInfo.display}</span>
             </span>
           ) : null;
         },
@@ -418,13 +546,13 @@ const PipelineTable = ({ initialDate }) => {
         header: <ErrorIcon fontSize="small" />,
         accessorKey: "errors",
         cell: ({ getValue, row }) => {
-          const value = getValue() || 0;
-          return value > 0 ? (
+          const errorsInfo = formatErrors(getValue());
+          return errorsInfo.count > 0 ? (
             <span className="error-indicator"
               onClick={() => handleContentClick(row.original, "log", true)}
             >
               <ErrorIcon fontSize="small" className="error-icon" />
-              <span className="error-text">{value}</span>
+              <span className="error-text">{errorsInfo.display}</span>
             </span>
           ) : null;
         },
@@ -474,17 +602,69 @@ const PipelineTable = ({ initialDate }) => {
         ),
       },
     ],
-    [handleContentClick, handleImageClick, handleCommentClick, handleRerun, handleMasterframeButtonClick]
+    [handleContentClick, handleImageClick, handleCommentClick, handleRerun, handleMasterframeButtonClick, filterLayout.orderIndex]
   );
 
   // Only one expanded object at a time (accordion)
   const [expandedObject, setExpandedObject] = useState(null);
 
-  // Utility to sort filters: 'm'-prefix first (asc), then rest (asc)
-  function sortFilters(filters) {
-    const mFilters = filters.filter(f => /^m/i.test(f)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    const otherFilters = filters.filter(f => !/^m/i.test(f)).sort();
-    return [...mFilters, ...otherFilters];
+  // Utility to parse errors and format display text
+  function formatErrors(errorsField) {
+    if (!errorsField) return { count: 0, display: null };
+    
+    let errorsArray = [];
+    try {
+      // Parse the errors string (which is a JSON array string)
+      if (typeof errorsField === 'string') {
+        errorsArray = JSON.parse(errorsField);
+      } else if (Array.isArray(errorsField)) {
+        errorsArray = errorsField;
+      } else {
+        // If it's a number, treat it as count
+        const count = Number(errorsField) || 0;
+        return { count, display: count > 0 ? String(count) : null };
+      }
+    } catch (e) {
+      // If parsing fails, try to treat as number
+      const count = Number(errorsField) || 0;
+      return { count, display: count > 0 ? String(count) : null };
+    }
+
+    const count = errorsArray.length;
+    if (count === 0) {
+      return { count: 0, display: null };
+    } else {
+      // Always show the first code
+      const error = errorsArray[0];
+      const code = error?.code || error?.error_code || error?.message || 'Error';
+      return { count, display: code };
+    }
+  }
+
+  // Utility to parse warnings and get count
+  function formatWarnings(warningsField) {
+    if (!warningsField) return { count: 0, display: null };
+    
+    let warningsArray = [];
+    try {
+      // Parse the warnings string (which is a JSON array string)
+      if (typeof warningsField === 'string') {
+        warningsArray = JSON.parse(warningsField);
+      } else if (Array.isArray(warningsField)) {
+        warningsArray = warningsField;
+      } else {
+        // If it's a number, treat it as count
+        const count = Number(warningsField) || 0;
+        return { count, display: count > 0 ? String(count) : null };
+      }
+    } catch (e) {
+      // If parsing fails, try to treat as number
+      const count = Number(warningsField) || 0;
+      return { count, display: count > 0 ? String(count) : null };
+    }
+
+    const count = warningsArray.length;
+    return { count, display: count > 0 ? String(count) : null };
   }
 
   // Utility for progress color
@@ -498,13 +678,20 @@ const PipelineTable = ({ initialDate }) => {
 
   // Prepare grouped data for rendering, with sums
   const scienceGroupRows = useMemo(() => {
-    return Object.entries(groupedPipelineData).map(([obj, rows]) => {
-      const filters = sortFilters(rows.map(r => r.filt));
-      const warnings = rows.reduce((sum, r) => sum + (r.warnings || 0), 0);
-      const errors = rows.reduce((sum, r) => sum + (r.errors || 0), 0);
+    return Object.entries(groupedPipelineData).map(([object, rows]) => {
+      const filters = sortFilters(rows.map((r) => r.filter), filterLayout.orderIndex);
+      const warnings = rows.reduce((sum, r) => {
+        const warningsInfo = formatWarnings(r.warnings);
+        return sum + warningsInfo.count;
+      }, 0);
+      // Count the number of rows that have errors, not the sum of error counts
+      const errors = rows.filter(r => {
+        const errorsInfo = formatErrors(r.errors);
+        return errorsInfo.count > 0;
+      }).length;
       const comments = rows.reduce((sum, r) => sum + (r.comments || 0), 0);
       return {
-        obj,
+        object,
         filters,
         warnings,
         errors,
@@ -512,14 +699,7 @@ const PipelineTable = ({ initialDate }) => {
         rows,
       };
     });
-  }, [groupedPipelineData]);
-
-  // Define the filter grid for the mini-table as 10/10/5, last row cells span 2 columns
-  const filterGrid = [
-    ["m400", "m425", "m450", "m475", "m500", "m525", "m550", "m575", "m600", "m625"],
-    ["m650", "m675", "m700", "m725", "m750", "m775", "m800", "m825", "m850", "m875"],
-    ["u", "g", "r", "i", "z"]
-  ];
+  }, [groupedPipelineData, filterLayout.orderIndex]);
 
   const masterframeTable = useReactTable({
     data: filteredMasterframeData,
@@ -533,26 +713,43 @@ const PipelineTable = ({ initialDate }) => {
   return (
     <div className="pipeline-container">
       <div className="header-section">
-        <div className="controls">
-          <div>
-            <h4>Date:</h4>
-            <input
-              type="date"
-              className="date-input"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-            />
+        <div className="controls-toolbar">
+          <div className="controls-filters">
+            <div>
+              <h4>Date:</h4>
+              <input
+                type="date"
+                className="date-input"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+              />
+            </div>
+            <div>
+              <h4>Search:</h4>
+              <input
+                type="text"
+                className="search-input"
+                placeholder="Search by object name..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
           </div>
-          <div>
-            <h4>Search:</h4>
-            <input
-              type="text"
-              className="search-input"
-              placeholder="Search by object name..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-          </div>
+          <IconButton
+            color="primary"
+            aria-label="Refresh data"
+            title="Refresh data"
+            className="header-refresh-icon-btn"
+            disabled={showLoading}
+            onClick={() => refreshData()}
+            size="medium"
+          >
+            {showLoading ? (
+              <CircularProgress color="inherit" size={22} thickness={5} />
+            ) : (
+              <RefreshIcon />
+            )}
+          </IconButton>
         </div>
       </div>
       {showLoading ? (
@@ -628,56 +825,54 @@ const PipelineTable = ({ initialDate }) => {
               </thead>
               <tbody>
                 {scienceGroupRows.map(group => (
-                  <React.Fragment key={group.obj}>
-                    <tr className={`pipeline-row group-row${expandedObject === group.obj ? ' expanded' : ''}`}
-                        onClick={() => setExpandedObject(expandedObject === group.obj ? null : group.obj)}>
-                      <td className="group-col">{group.rows[0]?.run_date ? format(new Date(group.rows[0].run_date), "yyyy-MM-dd") : "N/A"}</td>
-                      <td className="group-col">{group.obj}</td>
+                  <React.Fragment key={group.object}>
+                    <tr className={`pipeline-row group-row${expandedObject === group.object ? ' expanded' : ''}`}
+                        onClick={() => setExpandedObject(expandedObject === group.object ? null : group.object)}>
+                      <td className="group-col">{group.rows[0]?.nightdate ? format(new Date(group.rows[0].nightdate), "yyyy-MM-dd") : "N/A"}</td>
+                      <td className="group-col">{group.object}</td>
                       <td className="group-col">
                         <table className="filter-mini-table">
-                          <tbody>
-                            {filterGrid.map((row, rowIdx) => (
-                              <tr key={rowIdx}>
-                                {rowIdx < 2
-                                  ? row.map((filter) => {
-                                      const hasFilter = group.filters.includes(filter);
-                                      return (
-                                        <td
-                                          key={filter}
-                                          className={hasFilter ? "filter-present" : "filter-absent"}
-                                          style={{
-                                            background: hasFilter ? getProgressColor(
-                                              (group.rows.find(r => r.filt === filter)?.progress) || 0,
-                                              (group.rows.find(r => r.filt === filter)?.errors) || 0
-                                            ) : undefined
-                                          }}
-                                        >
-                                          <div className="filter-cell-content">
-                                            {filter}
-                                          </div>
-                                        </td>
-                                      );
-                                    })
-                                  : row.map((filter) => {
-                                      const hasFilter = group.filters.includes(filter);
-                                      return (
-                                        <td
-                                          key={filter}
-                                          colSpan={2}
-                                          className={hasFilter ? "filter-present" : "filter-absent"}
-                                          style={{
-                                            background: hasFilter ? getProgressColor(
-                                              (group.rows.find(r => r.filt === filter)?.progress) || 0,
-                                              (group.rows.find(r => r.filt === filter)?.errors) || 0
-                                            ) : undefined
-                                          }}
-                                        >
-                                          {filter}
-                                        </td>
-                                      );
-                                    })}
-                              </tr>
+                          <colgroup>
+                            {Array.from({ length: 10 }, (_, i) => (
+                              <col key={i} className="filter-mini-col" />
                             ))}
+                          </colgroup>
+                          <tbody>
+                            {filterLayout.miniGrid.map((row, rowIdx) => {
+                              const isBroadRow = rowIdx === filterLayout.miniGrid.length - 1;
+                              return (
+                                <tr key={rowIdx}>
+                                  {row.map((filter, cellIdx) => {
+                                    if (filter == null) {
+                                      return (
+                                        <td
+                                          key={`pad-${rowIdx}-${cellIdx}`}
+                                          className="filter-absent filter-mini-table-pad"
+                                        />
+                                      );
+                                    }
+                                    const key = normFilterKey(filter);
+                                    const hasFilter = group.filters.some((f) => normFilterKey(f) === key);
+                                    const dataRow = group.rows.find((r) => normFilterKey(r.filter) === key);
+                                    const progress = hasFilter ? (dataRow?.progress ?? 0) : 0;
+                                    const errorsInfo = hasFilter ? formatErrors(dataRow?.errors) : { count: 0 };
+                                    const errors = errorsInfo.count;
+                                    return (
+                                      <td
+                                        key={filter}
+                                        colSpan={isBroadRow ? 2 : 1}
+                                        className={hasFilter ? "filter-present" : "filter-absent"}
+                                        style={{
+                                          "--filter-bg-color": hasFilter ? getProgressColor(progress, errors) : undefined,
+                                        }}
+                                      >
+                                        <div className="filter-cell-content">{filter}</div>
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </td>
@@ -707,23 +902,24 @@ const PipelineTable = ({ initialDate }) => {
                       </td>
                       <td></td>
                       <td className="group-col">
-                        {expandedObject === group.obj ? null : (
-                          <button className="expand-btn" onClick={e => { e.stopPropagation(); setExpandedObject(expandedObject === group.obj ? null : group.obj); }}>
+                        {expandedObject === group.object ? null : (
+                          <button className="expand-btn" onClick={e => { e.stopPropagation(); setExpandedObject(expandedObject === group.object ? null : group.object); }}>
                             <KeyboardArrowDownIcon />
                           </button>
                         )}
-                        {expandedObject === group.obj && (
+                        {expandedObject === group.object && (
                           <button className="expand-btn" onClick={e => { e.stopPropagation(); setExpandedObject(null); }}>
                             <KeyboardArrowUpIcon />
                           </button>
                         )}
                       </td>
                     </tr>
-                    {expandedObject === group.obj && [...group.rows].sort((a, b) => a.filt.localeCompare(b.filt, undefined, { numeric: true })).map(row => {
+                    {expandedObject === group.object && [...group.rows].sort((a, b) => compareFiltersByObservationOrder(a.filter, b.filter, filterLayout.orderIndex)).map(row => {
                       // Get progress and status from pipelineData row
                       const progress = row.progress || 0;
                       const status = row.status || 'Unknown';
-                      const errors = row.errors || 0;
+                      const errorsInfo = formatErrors(row.errors);
+                      const errors = errorsInfo.count;
                       
                       return (
                       <tr key={row.id} className="pipeline-row expanded-row compact-row">
@@ -731,7 +927,7 @@ const PipelineTable = ({ initialDate }) => {
                         <td className="group-col"><SubdirectoryArrowRightIcon/></td>
                         <td className="group-col">
                           <div className="filter-cell-row">
-                            <span>{row.filt}</span>
+                            <span>{row.filter}</span>
                             <div className="progress-bar-container">
                               <div 
                                 className="progress-bar-fill"
@@ -748,20 +944,23 @@ const PipelineTable = ({ initialDate }) => {
                           </div>
                         </td>
                         <td className="group-col">
-                          {row.warnings > 0 ? (
-                            <span className="warning-indicator"
-                              onClick={() => handleContentClick(row, "log", false)}>
-                              <WarningIcon fontSize="small" className="warning-icon" />
-                              <span className="warning-text">{row.warnings}</span>
-                            </span>
-                          ) : null}
+                          {(() => {
+                            const warningsInfo = formatWarnings(row.warnings);
+                            return warningsInfo.count > 0 ? (
+                              <span className="warning-indicator"
+                                onClick={() => handleContentClick(row, "log", false)}>
+                                <WarningIcon fontSize="small" className="warning-icon" />
+                                <span className="warning-text">{warningsInfo.display}</span>
+                              </span>
+                            ) : null;
+                          })()}
                         </td>
                         <td className="group-col">
                           {errors > 0 ? (
                             <span className="error-indicator"
                               onClick={() => handleContentClick(row, "log", false)}>
                               <ErrorIcon fontSize="small" className="error-icon" />
-                              <span className="error-text">{errors}</span>
+                              <span className="error-text">{errorsInfo.display}</span>
                             </span>
                           ) : null}
                         </td>

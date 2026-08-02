@@ -2,12 +2,15 @@
 
 .qa-container {
   max-width: 100%;
+  width: 100%;
   margin: 10px;
   padding: 15px;
   border: 1px solid #ddd;
   border-radius: 10px;
   background-color: #ffffff;
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+  box-sizing: border-box;
+  overflow-x: auto;
 }
 
 .qa-header {
@@ -79,6 +82,8 @@
   margin-bottom: 20px;
   box-shadow: 0 2px 8px rgba(0,0,0,0.04);
   overflow: hidden;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .plot-controls {
@@ -225,14 +230,23 @@
 
 .plot-container {
   padding: 20px;
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: visible;
+  box-sizing: border-box;
+  position: relative;
 }
 
 .plot-placeholder {
   background: white;
   border-radius: 8px;
-  overflow-x: auto;
-  width: 100%;
+  overflow: visible;
+  width: auto;
+  min-width: 100%;
   padding-bottom: 8px;
+  position: relative;
+  box-sizing: border-box;
+  display: inline-block;
 }
 
 /* Error message styling */
@@ -459,6 +473,7 @@
   height: 8px;
   border-radius: 2px;
   margin-right: 4px;
+  background-color: var(--part-color, #6c757d);
 }
 
 /* Plot placeholder variants */
@@ -468,12 +483,37 @@
 
 .plot-chart-container {
   min-width: 2000px;
-  max-width: none;
+  width: 2000px;
   margin: 0;
+  position: relative;
+  display: block;
 }
 
 .plot-chart-container-histogram {
   min-width: auto;
   max-width: 800px;
   margin: 0 auto;
+}
+
+.histogram-container {
+  position: relative;
+}
+
+.histogram-statistics {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background-color: rgba(255, 255, 255, 0.9);
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  padding: 10px;
+  font-size: 12px;
+  font-family: monospace;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  z-index: 1000;
+}
+
+.histogram-statistics-title {
+  font-weight: bold;
+  margin-bottom: 5px;
 }

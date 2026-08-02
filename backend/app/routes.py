@@ -1,80 +1,161 @@
-from flask import g, Blueprint, send_from_directory, jsonify, current_app, request, send_file
+from flask import g, Blueprint, send_from_directory, jsonify, current_app, request, send_file, make_response, session
+
 import os
 import base64
 from dotenv import load_dotenv
 import json
+import re
+import time
+import glob
+import sqlite3
+# Import all used functions at the top
+# Import utility functions
+from .utils import get_request_params, link_to_images
+from .const import DATA_DIR
+from .database import DatabaseV1Handler
 import subprocess
+from datetime import datetime, timezone, timedelta
+from functools import wraps
+
+# KST timezone (UTC+9)
+KST = timezone(timedelta(hours=9))
+
+from .utils import read_proc_status
+from .utils import group_image_qa_with_stats
+from pipeline.services.database import DatabaseHandler
+from pipeline.services.scheduler import Scheduler
 
 load_dotenv()
 
 api_bp = Blueprint('pipeline', __name__)
 
-@api_bp.route('/')
-def serve():
-    return send_from_directory(current_app.static_folder, 'index.html')
-
-# @api_bp.route('/<path:path>')
-# def static_proxy(path):
-#     return send_from_directory(current_app.static_folder, '/static/' + path)
+GROUP_LIMIT = 14
 
 def generate_nonce():
-    g.nonce = base64.b64encode(os.urandom(16)).decode('utf-8')
+    g.nonce = base64.b64encode(os.urandom(16)).decode("ascii")
+
+@api_bp.before_request
+def set_nonce():
+    generate_nonce()
+
+@api_bp.route('/')
+def serve():
+    nonce = getattr(g, "nonce", None)
+
+    index_path = os.path.join(current_app.static_folder, "index.html")
+    with open(index_path, "r", encoding="utf-8") as f:
+        html = f.read()
+
+    # index.html 안에 meta placeholder가 있다고 가정:
+    # <meta name="csp-nonce" content="__CSP_NONCE__" />
+    if nonce:
+        html = html.replace("__CSP_NONCE__", nonce)
+
+    resp = make_response(html)
+    resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    return resp
+
+@api_bp.route('/static/<path:filename>')
+def static_files(filename):
+    return send_from_directory(os.path.join(current_app.static_folder, "static"), filename)
 
 @api_bp.after_request
 def add_header(response):
-    generate_nonce()
-    nonce = g.nonce
+    nonce = getattr(g, "nonce", None)
+
     response.set_cookie(
-        'key', 
-        'value', 
-        secure=True,        # HTTPS only
-        httponly=True,      # Prevent JavaScript access
-        samesite='Lax',     # Protect against CSRF
-        max_age=3600        # Expire in 1 hour
-    )
-    response.headers['Cache-Control'] = 'no-store'
-    response.headers['X-Content-Type-Options'] = 'nosniff'
-    response.headers['Content-Security-Policy'] = (
-        f"default-src 'self'; "
-        f"script-src 'self' 'unsafe-inline'; "  # Added unsafe-inline
-        f"style-src 'self' 'unsafe-inline'; "   # Added unsafe-inline
-        "img-src 'self' data: blob: *; "  # Allow images from any source and data/blob URLs
-        "connect-src 'self' *; "  # Allow connections to any source
-        "font-src 'self' data: *; "  # Allow fonts from any source
-        "object-src 'none';"
+        "key",
+        "value",
+        secure=True,
+        httponly=True,
+        samesite="Lax",
+        max_age=3600
     )
 
-    response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
-    response.headers['X-Frame-Options'] = 'DENY'
-    response.headers['X-XSS-Protection'] = '1; mode=block'
-    response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers['Content-Security-Policy'] = ( 
+        f"default-src 'self'; "
+        f"script-src 'self'; "
+        f"style-src 'self' 'unsafe-inline'; " 
+        f"img-src 'self' data: blob:; "
+        f"connect-src 'self'; "
+        f"font-src 'self' data:; "
+        f"object-src 'none'; "
+        f"base-uri 'self'; "
+        f"frame-ancestors 'none'; "
+    )
+    #'nonce-{nonce}' 
     return response
 
-# @api_bp.route('/api/status', methods=['GET'])
-# def get_status():
-#     """Get system status - returns cached values"""
-#     try:
-#         with open('/tmp/system_status.json', 'r') as f:
-#             status=json.load(f)
-#     except FileNotFoundError:
-#         status ={}
-#     return jsonify(status)
+@api_bp.route('/api/status', methods=['GET'])
+def get_status():
+    """Get system status - returns cached values"""
+    try:
+        with open('/tmp/system_status.json', 'r') as f:
+            status=json.load(f)
+    except FileNotFoundError:
+        status ={}
+    return jsonify(status)
 
-# @api_bp.route('/api/pipeline-status')
-# def get_pipeline_status():
-#     date = request.args.get('date')
-#     from .monitor import scan_processed_folder
-#     pipeline_data = scan_processed_folder(date)
-#     return jsonify(pipeline_data)
 
-# @api_bp.route('/api/masterframe-status')
-# def get_masterframe_status():
-#     date = request.args.get('date')
-#     print(date)
-#     from .monitor import scan_masterframe_folder
-#     masterframe_data = scan_masterframe_folder(date)
-#     print(masterframe_data)
-#     return jsonify(masterframe_data)
+@api_bp.route('/api/pipeline-status')
+def get_pipeline_status():
+    date = request.args.get('date')
+    obj = request.args.get('obj', None)  # Optional obj filter
+    filt = request.args.get('filt', None)  # Optional filt filter
+    
+    if not date or not re.match(r'^\d{4}-\d{2}-\d{2}$', date):
+        return jsonify([])
+    
+    try:
+        process_data = DatabaseHandler().get_process_status(date, config_type='science')
+            
+        return jsonify(process_data)
+    except Exception as e:
+        print(f"Error getting pipeline status: {e}")
+        return jsonify([])
+
+@api_bp.route('/api/filter-definitions', methods=['GET'])
+def get_filter_definitions():
+    """Imaging filter names from pipeline.const.observation (single source of truth for UI)."""
+    try:
+        from pipeline.const.observation import ALL_FILTERS, BROAD_FILTERS
+
+        broad = list(BROAD_FILTERS)
+        all_f = list(ALL_FILTERS)
+        narrow = all_f[: -len(broad)] if len(broad) > 0 else all_f
+        return jsonify(
+            {
+                "all_filters": all_f,
+                "broad_filters": broad,
+                "narrow_and_wide": narrow,
+            }
+        )
+    except Exception as e:
+        current_app.logger.exception("get_filter_definitions")
+        return jsonify({"error": str(e)}), 500
+
+
+@api_bp.route('/api/masterframe-status')
+def get_masterframe_status():
+    date = request.args.get('date')
+    
+    if not date or not re.match(r'^\d{4}-\d{2}-\d{2}$', date):
+        return jsonify([])
+    
+    try:
+        # DB stores masterframe (bias/dark/flat) jobs as config_type "preprocess", not "masterframe"
+        # (see pipeline.path.name.NameHandler.config_properties)
+        masterframe_data = DatabaseHandler().get_process_status(date, config_type="preprocess")
+        return jsonify(masterframe_data if masterframe_data is not None else [])
+    except Exception as e:
+        print(f"Error getting masterframe status: {e}")
+        # Fallback to original folder scanning
+        return jsonify([])
 
 @api_bp.route('/api/text', methods=['GET'])
 def get_text():
@@ -87,7 +168,21 @@ def get_text():
     try:
         # Check if file exists
         if not os.path.exists(file_path):
-            return jsonify({'error': 'File not found'}), 404
+            vals = file_path.split("_")
+            if len(vals) == 3:
+                obj = vals[0]
+                filt = vals[1]
+                date = vals[2]
+                file_path = "/lyman/data2/processed/" + date + "/" + obj + "/" + filt + "/" + f"{file_path}.yml"           
+            elif len(vals) == 2:
+                date = vals[0]
+                unit = vals[1]     
+                file_path = "/lyman/data2/processed/" + date + "/" +f"{file_path}.yml"           
+            else:
+                return jsonify({'error': 'Invalid file path'}), 400
+            
+            if not os.path.exists(file_path):
+                return jsonify({'error': 'File not found'}), 404
         
         # Read file content
         with open(file_path, 'r') as file:
@@ -109,14 +204,22 @@ def get_text():
 @api_bp.route('/api/images')
 def get_images():
     from .const import DATA_DIR
-    from .monitor import link_to_images, param_set
-    date, unit, obj, filt, masterframe = param_set(request)
 
-    images_list = link_to_images(date, unit=unit, obj=obj, filt=filt, masterframe=masterframe)
+    config = request.args.get('config')
+
+    if config:
+        images_list = link_to_images(config = config)
+
+    else:
+        nightdate, unit, obj, filt, gain, n_binning, masterframe, target, dtype = get_request_params(request)
+        
+
+        images_list = link_to_images(nightdate=nightdate, unit=unit, obj=obj, filt=filt, masterframe=masterframe)
 
     if len(images_list) == 0:
         return jsonify({
                 "success": False,
+                "images": [],
                 "error": "No images found"
         })
     else:
@@ -130,61 +233,107 @@ def get_images():
                 "names": names
         })
 
+@api_bp.route('/api/single_image')
+def get_single_image():
+    image_name = request.args.get('image_name')
+    from pipeline.path import PathHandler
+    from pathlib import Path
+
+    path = PathHandler(image_name, is_pipeline=True)
+    
+    image_fullpath = path.processed_images
+
+    parent_path = Path(image_fullpath).parent.parent
+
+    figure_path = parent_path / "figures" / f"{image_name}.jpg"
+    print(figure_path)
+
+    if not os.path.exists(figure_path):
+        return jsonify({
+            "success": False,
+            "error": "Image not found"
+        }), 404
+    else:
+        figure_path = str(figure_path)
+        images = [figure_path, figure_path.replace(".jpg", "_raw.jpg")]
+        image = figure_path.replace(DATA_DIR, "")
+
+        names = [os.path.basename(image), os.path.basename(image).replace(".jpg", "_raw.jpg")]
+        return jsonify({
+            "success": True,
+            "images": images,
+            "names": names
+        })
+    
+
 @api_bp.route('/api/image')
 def get_image():
-    from .const import DATA_DIR
+    """Get image file by filename - simplified without monitor.py dependencies"""
     
     try:
         filename = request.args.get("filename")
-        image_path = os.path.join(DATA_DIR, filename)
-        try:
+        if not filename:
+            nightdate, unit, obj, filt, gain, n_binning, masterframe, target, dtype = get_request_params(request)
+            images_list = link_to_images(nightdate=nightdate, unit=unit, obj=obj, filt=filt, masterframe=masterframe)
+
+            if len(images_list) > 1:
+                # Filter by dtype if provided (e.g., "dark", "bias", "flat")
+                if dtype is not None:
+                    images_list = [img for img in images_list if f"{dtype}_" in os.path.basename(img)]
+                # Filter by gain if provided
+                if gain is not None:
+                    images_list = [img for img in images_list if str(gain) in img]
+                # Filter by n_binning if provided
+                if n_binning is not None:
+                    binning_str = str(n_binning) + "x" + str(n_binning)
+                    images_list = [img for img in images_list if binning_str in img]
+                # Filter by target if provided
+                if target is not None:
+                    target = target.replace("0.0", "0")
+                    images_list = [img for img in images_list if "_" + str(target) + "_" in img]
+
+            # If still multiple matches, prefer contrast > base 
+            if len(images_list) > 1:
+                # Prioritize: contrast > hist > base (no suffix)
+                contrast_images = [img for img in images_list if "_contrast.jpg" in img]
+                if len(contrast_images) == 1:
+                    images_list = contrast_images
+                elif len(contrast_images) == 0:
+                    base_images = [img for img in images_list if "_hist.jpg" not in img and "_contrast.jpg" not in img]
+                    if len(base_images) == 1:
+                        images_list = base_images
+                    
+            if len(images_list) == 1:
+                filename = images_list[0]
+                filename = filename.replace(DATA_DIR, "")
+            elif len(images_list) == 0:
+                return jsonify({
+                    "success": False,
+                    "error": "No image found"
+                }), 404
+            else:
+                return jsonify({
+                    "success": False,
+                    "error": f"Multiple images found ({len(images_list)}), unable to determine which one to return"
+                }), 400   
+        if os.path.exists(filename):
+            print(filename)
+            return send_file(filename)
+        else:    
+            image_path = os.path.join(DATA_DIR, filename)
             if os.path.exists(image_path) and os.path.isfile(image_path):
-                # Send the file directly to the client
                 return send_file(image_path)
             else:
                 return jsonify({
                     "success": False,
                     "error": "Image not found"
                 }), 404
-        except Exception as e:
-            return jsonify({
-                "success": False,
-                "error": str(e)
-            }), 500
-    except:
-        try:
-            from .monitor import link_to_images, param_set
-            date, unit, obj, filt, masterframe = param_set(request)
-            dtype = request.args.get("dtype")
-            target = request.args.get("target")
-            images_list = link_to_images(date, obj=obj, unit=unit, filt=filt, masterframe=masterframe)
-            if len(images_list) == 0:
-                return jsonify({
-                        "success": False,
-                        "error": "No images found"
-                })
-            else:
-                for image in images_list:
-                    if dtype == "bias":
-                        if "master_bias.png" in image:
-                            image_path = os.path.join(DATA_DIR, image)
-                            break
-                    elif dtype == "dark":
-                        if f"master_dark_{target}.png" in image:
-                            image_path = os.path.join(DATA_DIR, image)
-                            break
-                    elif dtype == "flat":
-                        if f"master_flat_{target}.png" in image:
-                            image_path = os.path.join(DATA_DIR, image)
-                            break
-                return send_file(image_path)
-
-        except Exception as e:
-            return jsonify({
-                "success": False,
-                "error": str(e)
-            }), 500
-
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e)
+        }), 500
+    
 @api_bp.route('/api/comments', methods=["GET", "POST"])
 def get_comments():
     """Handle GET and POST requests for comments.
@@ -237,13 +386,23 @@ def get_comments():
             pass  # Return empty list if file doesn't exist
         
         return jsonify({'comments': comments})
+    
+
+@api_bp.route('/api/validate-password', methods=['POST'])
+def validate_password():
+    data = request.get_json(silent=True) or {}
+    password = data.get('password') or request.args.get('password')
+    valid_password = os.getenv("SDT_ACCESS_PASSWORD")
+
+    if password == valid_password:
+        return jsonify({'valid': True}), 200
+    else:
+        return jsonify({'valid': False}), 401
 
 @api_bp.route('/api/rerun', methods=["POST"])
 def rerun_pipeline():
-    from .monitor import param_set
     try:
-        date, unit, obj, filt, masterframe = param_set(request)
-
+        date, unit, obj, filt, gain, n_binning, masterframe, target, dtype = get_request_params(request)
         obs_params = {
             'date': date,
             'obj': obj,
@@ -251,207 +410,203 @@ def rerun_pipeline():
             'filter': filt,
             'masterframe': bool(masterframe)
         }
-
         #np.save(f"/tmp/pipeline/request_{np.random.randint(0, 1000000)}.npy", obs_params)
-
         return jsonify({
             "success": True, 
             "message": "Pipeline rerun completed successfully"
         })
-
     except Exception as e:
         return jsonify({
             "success": False, 
             "error": str(e)
         }), 500
-        
-#for testing
-@api_bp.route('/api/status', methods=['GET'])
-def get_status():
-    """Get system status - returns cached values"""
-    SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@api_bp.route('/api/service-status')
+def get_service_status():
+    """
+    Returns the raw status string (e.g. "active", "inactive", "failed", etc.).
+    """
     try:
-        with open(SCRIPT_DIR + '/test/status.json', 'r') as f:
-            status=json.load(f)
+        out = subprocess.check_output(
+            ["systemctl", "is-active", 'pipeline-trigger.service'],
+            text=True,
+        ).strip()
+        return out
+    except subprocess.CalledProcessError as e:
+        # Handle different exit codes
+        if e.returncode == 3:
+            return "inactive"  # Service is not running
+        elif e.returncode == 4:
+            return "failed"    # Service failed to start
+        else:
+            return f"unknown ({e.returncode})"
     except FileNotFoundError:
-        status ={}
-    return jsonify(status)
+        return "systemctl_not_found"
+    except Exception as e:
+        return f"error: {str(e)}"
 
-@api_bp.route('/api/pipeline-status')
-def get_pipeline_status():
-    SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-    try:
-        date = request.args.get('date')
-        with open(SCRIPT_DIR + '/test/pipeline-status.json', 'r') as f:
-            status=json.load(f)
-    except FileNotFoundError:
-        status ={}
-    return jsonify(status)
-
-@api_bp.route('/api/masterframe-status')
-def get_masterframe_status():
-    import os
-    import json
-    SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    try:
-        with open(SCRIPT_DIR + '/test/masterframe-status.json', 'r') as f:
-            status = json.load(f)
-    except FileNotFoundError:
-        status = []
-    return jsonify(status)
-
-
-
-@api_bp.route('/api/scheduler')
-def get_scheduler_data():
-    import os
-    import json
-    SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    try:
-        with open(SCRIPT_DIR + '/test/scheduler.json', 'r') as f:
-            status = json.load(f)
-    except FileNotFoundError:
-        status = []
-    return jsonify(status)
-
-
-# # @api_bp.route('/api/service-status')
-# def get_service_status():
-#     """
-#     Returns the raw status string (e.g. "active", "inactive", "failed", etc.).
-#     """
-
-#     # out = subprocess.check_output(
-#     #     ["systemctl", "is-active", 'pipeline-monitor.service'],
-#     #     text=True,
-#     # ).strip()
-#     out = []
-#     return out
-
-# @api_bp.route('/api/service-log')
-# def get_service_log():
-#     log_file = '/var/log/pipeline-monitor.log'
-#     try:   
-#         with open(log_file, 'r') as file:
-#             content = file.read()
+@api_bp.route('/api/service-log')
+def get_service_log():
+    log_file = '/var/log/pipeline-trigger.log'
+    try:   
+        with open(log_file, 'r') as file:
+            lines = file.readlines()
+            # Get only the last 1000 lines
+            content = ''.join(lines[-1000:]) if len(lines) > 1000 else ''.join(lines)
             
-#         return jsonify({'type': 'log', 'content': content})  # Return log as plain text
+        return jsonify({'type': 'log', 'content': content})  # Return log as plain text
 
-#     except Exception as e:
-#         return jsonify({'error': str(e)}), 500
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@api_bp.route('/api/pipeline-log')
+def get_pipeline_log():
+    glob_pattern = '/var/log/pipeline/*_monitor_*'
+    log_files = glob.glob(glob_pattern)
+
+    if not log_files:
+        return jsonify({'log_data': []})
+
+    # Filter out debug logs, only keep base logs
+    base_logs = [f for f in log_files if '_debug' not in f]
+
+    if not base_logs:
+        return jsonify({'log_data': []})
+
+    # Get the latest file by modification time
+    latest_file = max(base_logs, key=os.path.getmtime)
+
+    try:   
+        with open(latest_file, 'r') as file:
+            content = file.read()
+            
+        return jsonify({'type': 'log', 'content': content})  # Return log as plain text
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
 
 
 @api_bp.route('/api/plot', methods=['GET'])
 def get_plot():
-    import os
-    import json
-    from datetime import datetime
-    
-    SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    plot_type = request.args.get('type', 'bias')
-    date_min = request.args.get('dateMin')
-    date_max = request.args.get('dateMax')
-    
-    file_map = {
-        'bias': SCRIPT_DIR + '/test/bias.json',
-        'dark': SCRIPT_DIR + '/test/dark.json',
-        'flat': SCRIPT_DIR + '/test/flat.json',
-        'science': SCRIPT_DIR + '/test/science.json',
-    }
-    file = file_map.get(plot_type)
-    if not file:
-        return jsonify({'error': 'Invalid plot type'}), 400
-    
-    if not os.path.exists(file):
-        return jsonify({'error': 'File not found'}), 404
-    
+    image_type = request.args.get('type')
+    param = request.args.get('param').split(',')  # Required parameter filter
+    version = request.args.get('version')  # Optional version filter (e.g., 'v1.0')
+    date_min = request.args.get('dateMin') or None  # Optional minimum date filter (YYYY-MM-DD)
+    date_max = request.args.get('dateMax') or None  # Optional maximum date filter (YYYY-MM-DD)
+
     try:
-        with open(file, 'r') as f:
-            data = json.load(f)
-        
-        # Handle case where data might be empty or have error message
-        if not data or (isinstance(data, list) and len(data) > 0 and 'error' in data[0]):
-            return jsonify({'error': 'No data available'}), 404
-        
-        # Filter by date range if provided
-        if date_min or date_max:
-            filtered_data = []
-            for entry in data:
-                # Determine date field based on plot type
-                # For science, use date_obs; for masterframe (bias/dark/flat), use run_date
-                if plot_type == 'science':
-                    date_field = entry.get('date_obs')
-                else:
-                    date_field = entry.get('run_date')
-                
-                if not date_field:
-                    continue
-                
-                # Parse date field and compare
-                try:
-                    # Handle both ISO format and date-only format
-                    if 'T' in str(date_field) or ' ' in str(date_field):
-                        entry_date = datetime.fromisoformat(str(date_field).replace('Z', '+00:00'))
-                    else:
-                        entry_date = datetime.strptime(str(date_field), '%Y-%m-%d')
-                    
-                    entry_date_str = entry_date.strftime('%Y-%m-%d')
-                    
-                    # Apply date filters
-                    if date_min and entry_date_str < date_min:
-                        continue
-                    if date_max and entry_date_str > date_max:
-                        continue
-                    
-                    filtered_data.append(entry)
-                except (ValueError, TypeError) as e:
-                    # If date parsing fails, skip this entry
-                    continue
+        # For science type with v1.0 version, use v1.0 science frame data
+        if version == 'v1':
+            qa_data = DatabaseV1Handler().get_image_qa(param=param, date_min=date_min, date_max=date_max)
+        else:
+            # Use regular QA data (v2 pipeline)
             
-            return jsonify(filtered_data)
+            qa_data = DatabaseHandler().get_image_qa(param, image_type=image_type, date_min=date_min, date_max=date_max)
+            
+            if image_type == "dark":
+                qa_data = [item for item in qa_data if item["exptime"] == 100]
+
+            if date_min and date_max:
+                try:
+                    min_date = datetime.strptime(date_min, '%Y-%m-%d')
+                    max_date = datetime.strptime(date_max, '%Y-%m-%d')
+                    days_diff = (max_date - min_date).days
+                    if days_diff > GROUP_LIMIT:
+                        qa_data = group_image_qa_with_stats(qa_data, param[0])
+                except ValueError:
+                    pass
+            
+        # Convert datetime values to KST (assume incoming data is in KST)
+        #qa_data = convert_datetime_to_kst(qa_data)
         
-        # Return the raw JSON data directly if no date filtering
-        return jsonify(data)
+        
+        if not qa_data:
+            return jsonify({'error': f'No {image_type} data available in database'}), 404
+        
+        return jsonify(qa_data)
+        
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-@api_bp.route('/api/inst-log', methods=['GET', 'POST'])
-def inst_log():
-    import os
-    import json
+@api_bp.route('/api/inst-log', methods=['GET'])
+def get_instrum_event():
+    """Get changelog events from InstrumEvent directory
     
-    SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    inst_log_file = SCRIPT_DIR + '/test/inst-log.json'
+    Optional parameter:
+    - unit: Unit number (e.g., '1', '2', etc.). If not provided, returns all units.
     
-    if request.method == 'GET':
+    Returns JSON with events containing: unit, date, parts, comment
+    """
+    instrum_event_dir = '/home/7dt/pipeline/pipeline/ref/InstrumEvent'
+    unit = request.args.get('unit')
+    
+    def parse_changelog_file(file_path, unit_num):
+        """Parse a changelog file and return list of events with unit info"""
+        events = []
         try:
-            if not os.path.exists(inst_log_file):
-                return jsonify({'error': 'File not found'}), 404
-            
-            with open(inst_log_file, 'r') as f:
-                data = json.load(f)
-            
-            return jsonify(data)
+            with open(file_path, 'r') as f:
+                lines = f.readlines()
+                if len(lines) > 0:
+                    # Skip header line (first line: "date\tparts\tcomment")
+                    for line in lines[1:]:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        parts = line.split('\t')
+                        if len(parts) >= 3:
+                            events.append({
+                                'unit': unit_num,
+                                'date': parts[0],
+                                'parts': parts[1],
+                                'comment': parts[2]
+                            })
+                        elif len(parts) == 2:
+                            events.append({
+                                'unit': unit_num,
+                                'date': parts[0],
+                                'parts': parts[1],
+                                'comment': ''
+                            })
         except Exception as e:
-            return jsonify({'error': str(e)}), 500
+            print(f"Error parsing file {file_path}: {e}")
+        
+        return events
     
-    else:  # POST
-        try:
-            data = request.json
-            if not data:
-                return jsonify({'error': 'No data provided'}), 400
+    try:
+        all_events = []
+        
+        if unit:
+            # Return only specified unit
+            filename = f'changelog_unit{unit}.txt'
+            file_path = os.path.join(instrum_event_dir, filename)
             
-            # Ensure the directory exists
-            os.makedirs(os.path.dirname(inst_log_file), exist_ok=True)
+            if not os.path.exists(file_path):
+                return jsonify({'error': f'Changelog for unit {unit} not found'}), 404
             
-            # Write the JSON data to the file
-            with open(inst_log_file, 'w') as f:
-                json.dump(data, f, indent=2)
+            events = parse_changelog_file(file_path, unit)
+            all_events.extend(events)
+        else:
+            # Return all units
+            changelog_files = glob.glob(os.path.join(instrum_event_dir, 'changelog_unit*.txt'))
             
-            return jsonify({'success': True, 'message': 'inst-log.json updated successfully'})
-        except Exception as e:
-            return jsonify({'error': str(e)}), 500
+            for file_path in sorted(changelog_files):
+                # Extract unit number from filename (e.g., "changelog_unit1.txt" -> "1")
+                filename = os.path.basename(file_path)
+                # Match pattern: changelog_unit(\d+).txt
+                match = re.match(r'changelog_unit(\d+)\.txt', filename)
+                if match:
+                    unit_num = match.group(1)
+                    events = parse_changelog_file(file_path, unit_num)
+                    all_events.extend(events)
+        
+        return jsonify({
+            'success': True,
+            'events': all_events
+        })
+    
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
 
 
 @api_bp.route('/api/qa-config', methods=['GET'])
@@ -465,8 +620,6 @@ def get_qa_config():
     Example:
     GET /api/qa-config?type=masterframe
     """
-    SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    
     try:
         config_type = request.args.get('type')
         
@@ -477,9 +630,10 @@ def get_qa_config():
             return jsonify({'error': f'Invalid type "{config_type}". Must be "masterframe" or "science"'}), 400
         
         # Define the file path
-        qa_ref_dir = SCRIPT_DIR + '/test'
-        filename = f'{config_type}_config.json'
+        qa_ref_dir = '/home/7dt/pipeline/ref/qa/'
+        filename = f'{config_type}.json'
         file_path = os.path.join(qa_ref_dir, filename)
+
         
         # Read the configuration file
         try:
@@ -501,4 +655,141 @@ def get_qa_config():
             
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+@api_bp.route('/api/scheduler', methods=['GET'])
+def get_scheduler_data():
+    """
+    Get scheduler data from /var/db/scheduler.db
+    
+    Optional query parameters:
+    - status: Filter by status (e.g., 'Processing', 'Pending', etc.)
+    - type: Filter by type (e.g., 'masterframe', 'science', etc.)
+    - is_ready: Filter by is_ready (0 or 1)
+    
+    Returns JSON with all scheduler entries or filtered results
+    """
+    scheduler_db_path = '/var/db/scheduler.db'
+    
+    try:
+        # Get optional filters from query parameters
+        status_filter = request.args.get('status')
+        type_filter = request.args.get('config_type')
+        is_ready_filter = request.args.get('is_ready')
+        
+        # Connect to SQLite database
+        conn = sqlite3.connect(scheduler_db_path)
+        conn.row_factory = sqlite3.Row  # Return rows as dictionaries
+        cur = conn.cursor()
+        
+        # Build query with optional filters
+        query = "SELECT * FROM scheduler WHERE 1=1"
+        params = []
+        
+        if status_filter:
+            query += " AND status = ?"
+            params.append(status_filter)
+        
+        if type_filter:
+            query += " AND config_type = ?"
+            params.append(type_filter)
+        
+        if is_ready_filter is not None:
+            query += " AND is_ready = ?"
+            params.append(int(is_ready_filter))
+        
+        query += " ORDER BY \"index\""
+        
+        # Execute query
+        cur.execute(query, params)
+        rows = cur.fetchall()
+        
+        # Convert rows to list of dictionaries
+        scheduler_data = []
+        for row in rows:
+            if row["process_end"] != "" and row["process_start"] != "":
+                duration = (datetime.fromisoformat(row["process_end"]) - datetime.fromisoformat(row["process_start"])).total_seconds()
+            else:
+                duration = None
+            entry = {
+                'index': row['index'],
+                'config': row['config'],
+                'config_type': row['config_type'],
+                'input_type': row['input_type'],
+                'priority': row['priority'],
+                'status': row['status'],
+                'dependent_idx': row['dependent_idx'],
+                'pid': row['pid'],
+                'process_start': row['process_start'],
+                'process_end': row['process_end'],
+                'duration': duration
+            }
+            if row['pid'] != 0 and row['pid'] is not None:
+                st = read_proc_status(int(row['pid']))
+                if st is not None:
+                    entry['state'] = st.state
+                    entry['threads'] = st.threads
+                    entry['vmrss_kb'] = st.vmrss_kb
+                else:
+                    entry['state'] = None
+                    entry['threads'] = None
+                    entry['vmrss_kb'] = None
+            else:
+                entry['state'] = None
+                entry['threads'] = None
+                entry['vmrss_kb'] = None
+
+            scheduler_data.append(entry)
+        
+        conn.close()
+        
+        return jsonify({
+            'success': True,
+            'data': scheduler_data,
+            'count': len(scheduler_data)
+        })
+        
+    except sqlite3.Error as e:
+        return jsonify({'error': f'Database error: {str(e)}'}), 500
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@api_bp.route('/api/rerun-task', methods=['GET', 'POST'])
+def rerun_task():
+    """
+    Rerun a task by index
+    """
+    index = request.args.get('index')
+    
+    if not index:
+        return jsonify({'error': 'Missing "index" query parameter'}), 400
+    scheduler = Scheduler(use_system_queue=True)
+    scheduler.rerun_task(index)
+    return jsonify({'success': True})
+
+
+@api_bp.route('/api/stash-task', methods=['GET', 'POST'])
+def stash_task():
+    """
+    Rerun a task by index
+    """
+    index = request.args.get('index')
+    if not index:
+        return jsonify({'error': 'Missing "index" query parameter'}), 400
+    scheduler = Scheduler(use_system_queue=True)
+    val = scheduler.stash_task(index)
+    print(f"Stashed task {index}")
+    return jsonify({'success': val})
+
+
+@api_bp.route('/api/remove-task', methods=['GET', 'POST'])
+def remove_task():
+    """
+    Rerun a task by index
+    """
+    index = request.args.get('index')
+    if not index:
+        return jsonify({'error': 'Missing "index" query parameter'}), 400
+    scheduler = Scheduler(use_system_queue=True)
+    scheduler.remove_task(index)
+    return jsonify({'success': True})
 

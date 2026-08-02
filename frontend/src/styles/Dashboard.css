@@ -124,6 +124,8 @@ body {
 
 .status-bar-fill {
   height: 100%;
+  width: var(--fill-width, 0%);
+  background-color: var(--fill-color, #007BFF);
   transition: width 0.3s ease-in-out;
 }
 
@@ -217,6 +219,7 @@ body {
   height: 16px;
   border-radius: 50%;
   border: 1px solid rgba(0, 0, 0, 0.1);
+  background-color: var(--status-bg-color, #6C757D);
 }
 
 .status-label {
@@ -245,6 +248,7 @@ body {
   width: 8px;
   height: 8px;
   border-radius: 2px;
+  background-color: var(--core-color, #8BC34A);
 }
 
 /* Other Companion Styles */

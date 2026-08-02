@@ -59,7 +59,7 @@ function Overview({ onPlotClick }) {
   }, []);
 
   useEffect(() => {
-    fetch(baseurl + '/plot?type=bias&param=clipmed')
+    fetch(baseurl + '/plot?type=bias&param=clipmed,clipstd')
       .then(res => res.json())
       .then(data => {
         if (!data.error) setBiasPlotData(data);
@@ -118,7 +118,7 @@ function Overview({ onPlotClick }) {
       allUnits.forEach(u => { initial[u] = true; });
       setSelectedUnits(initial);
     }
-  }, [biasPlotData, darkPlotData, flatPlotData]);
+  }, [biasPlotData, darkPlotData, flatPlotData, selectedUnits]);
 
   const handleShowLog = () => {
     // Fetch service log from API
@@ -189,20 +189,20 @@ function Overview({ onPlotClick }) {
 
     const datasets = selectedUnitsList.map((unit, idx) => {
       const color = TABLEAU_20[idx % TABLEAU_20.length];
-      const entries = (unitData[unit] || []).filter(entry => plotType === 'dark' ? Number(entry.exptime) === 100 : true);
+      const entries = unitData[unit] || [];
       
       // Sort entries by date
       entries.sort((a, b) => {
-        const dateA = a.run_date ? new Date(a.run_date) : new Date(0);
-        const dateB = b.run_date ? new Date(b.run_date) : new Date(0);
+        const dateA = a.nightdate ? new Date(a.nightdate) : new Date(0);
+        const dateB = b.nightdate ? new Date(b.nightdate) : new Date(0);
         return dateA - dateB;
       });
 
       // Deduplicate by date (and by filter for flat)
       const seenKeys = new Set();
       const uniqueEntries = entries.filter(entry => {
-        if (!entry.run_date) return false;
-        const date = new Date(entry.run_date).toISOString().slice(0, 10);
+        if (!entry.nightdate) return false;
+        const date = new Date(entry.nightdate).toISOString().slice(0, 10);
         const filterKey = plotType === 'flat' ? (entry.filter || '') : '';
         const key = `${date}|${filterKey}`;
         if (seenKeys.has(key)) return false;
@@ -226,20 +226,19 @@ function Overview({ onPlotClick }) {
         
         filter = entry.filter || '';
         
-        // Extract date from run_date field and convert to timestamp for time scale
-        let date;
+        // Extract date from nightdate field and convert to timestamp for time scale
         let timestamp;
-        if (entry.run_date) {
-          const dateObj = new Date(entry.run_date);
+        if (entry.nightdate) {
+          const dateObj = new Date(entry.nightdate);
           if (!isNaN(dateObj.getTime())) {
-            date = dateObj.toISOString().slice(0, 10);
+            //date = dateObj.toISOString().slice(0, 10);
             timestamp = dateObj.getTime();
           } else {
-            date = new Date().toISOString().slice(0, 10);
+            //date = new Date().toISOString().slice(0, 10);
             timestamp = new Date().getTime();
           }
         } else {
-          date = new Date().toISOString().slice(0, 10);
+          //date = new Date().toISOString().slice(0, 10);
           timestamp = new Date().getTime();
         }
 
@@ -281,8 +280,8 @@ function Overview({ onPlotClick }) {
     // Collect all dates from all entries
     const allDates = [];
     plotData.forEach(entry => {
-      if (entry.run_date) {
-        const date = new Date(entry.run_date).toISOString().slice(0, 10);
+      if (entry.nightdate) {
+        const date = new Date(entry.nightdate).toISOString().slice(0, 10);
         allDates.push(date);
       }
     });
@@ -634,7 +633,7 @@ function Overview({ onPlotClick }) {
                       title: { display: true, text: 'UNIFORM' },
                       grid: {
                         color: function(context) {
-                          if (context.tick.value === -2.15) {
+                          if (context.tick.value === 2.15) {
                             return 'red';
                           }
                           return 'rgba(0, 0, 0, 0.1)';
@@ -642,8 +641,8 @@ function Overview({ onPlotClick }) {
                       },
                       ticks: {
                         callback: function(value) {
-                          if (value === -2.15) {
-                            return 'Cutoff: -2.15';
+                          if (value === 2.15) {
+                            return 'Cutoff: 2.15';
                           }
                           if (value % 1 === 0) {
                             return value;

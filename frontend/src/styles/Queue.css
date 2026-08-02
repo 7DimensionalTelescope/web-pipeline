@@ -101,7 +101,7 @@
 .filter-section {
   display: flex;
   flex-wrap: wrap;
-  gap: 30px;
+  gap: 15px;
   margin-bottom: 20px;
   padding: 20px;
   background-color: #ffffff;
@@ -132,6 +132,8 @@
   flex-direction: row;
   gap: 16px;
   flex-wrap: wrap;
+  font-size: 10px;
+  
 }
 
 .filter-label {
@@ -153,5 +155,39 @@
 
 .filter-label-text {
   text-transform: capitalize;
+}
+
+.filter-status-count {
+  text-transform: none;
+  font-weight: 500;
+  color: #6c757d;
+  font-size: 13px;
+}
+
+.filter-group--config {
+  flex: 1;
+  min-width: 200px;
+  max-width: 420px;
+}
+
+.filter-config-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  font-size: 14px;
+  font-family: monospace;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.filter-config-input:focus {
+  border-color: #1976d2;
+  box-shadow: 0 0 0 2px rgba(25, 118, 210, 0.2);
+  outline: none;
+}
+
+.filter-group--status .filter-options {
+  align-items: flex-start;
 }
 

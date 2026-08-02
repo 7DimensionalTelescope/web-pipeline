@@ -6,7 +6,7 @@ import { ScatterController } from 'chart.js';
 import { TimeScale } from 'chart.js';
 import 'chartjs-adapter-date-fns';
 import annotationPlugin from 'chartjs-plugin-annotation';
-import { Line, Bar, Chart } from 'react-chartjs-2';
+import { Line, Bar } from 'react-chartjs-2';
 import { hasBoxPlotData, getDateField } from './QAUtils';
 
 // Shared color palette for consistent chart styling
@@ -389,7 +389,8 @@ export const ChartRenderer = memo(({
   getCutoffAnnotations,
   toChileLocalTime,
   toChileLocalDate,
-  pipelineVersion = 'v1'
+  pipelineVersion = 'v21',
+  onPointClick
 }) => {
   if (!chartData) {
     const dataKey = `${plot.dataType}_${plot.parameter}`;
@@ -459,7 +460,7 @@ export const ChartRenderer = memo(({
     if (plot.chartType === 'histogram') {
       const statistics = chartData.statistics || {};
       return (
-        <div style={{ position: 'relative' }}>
+        <div className="histogram-container">
           <Bar
             key={chartKey}
             data={{
@@ -470,20 +471,8 @@ export const ChartRenderer = memo(({
             height={CHART_DIMENSIONS.BAR_CHART.height}
           />
           {statistics.median !== undefined && (
-            <div style={{
-              position: 'absolute',
-              top: '10px',
-              right: '10px',
-              backgroundColor: 'rgba(255, 255, 255, 0.9)',
-              border: '1px solid #ccc',
-              borderRadius: '4px',
-              padding: '10px',
-              fontSize: '12px',
-              fontFamily: 'monospace',
-              boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-              zIndex: 1000
-            }}>
-              <div style={{ fontWeight: 'bold', marginBottom: '5px' }}>Statistics:</div>
+            <div className="histogram-statistics">
+              <div className="histogram-statistics-title">Statistics:</div>
               <div>Median: {statistics.median.toFixed(3)}</div>
               <div>Mean: {statistics.mean.toFixed(3)}</div>
               <div>Std: {statistics.std.toFixed(3)}</div>
@@ -523,11 +512,31 @@ export const ChartRenderer = memo(({
 
       const mergedOptions = {
         ...baseOptions,
+        onClick: (event, elements) => {
+          if (!onPointClick || !elements || elements.length === 0) return;
+          const element = elements[0];
+          const dataset = chartData.datasets?.[element.datasetIndex];
+          const point = dataset?.data?.[element.index];
+          if (point) onPointClick(point, plot);
+        },
         plugins: {
           ...baseOptions.plugins,
           legend: {
             ...baseOptions.plugins.legend,
-            display: false, // Hide legend for box plot charts
+            display: true, // Show legend for box plot charts
+            labels: {
+              ...baseOptions.plugins.legend.labels,
+              filter: function(legendItem, chartData) {
+                // Show legend entries that have a non-empty label
+                return legendItem.text && legendItem.text !== '';
+              },
+              generateLabels: function(chart) {
+                // Generate labels only for datasets with non-empty labels
+                const original = ChartJS.defaults.plugins.legend.labels.generateLabels;
+                const labels = original.call(this, chart);
+                return labels.filter(label => label.text && label.text !== '');
+              }
+            }
           },
           tooltip: {
             ...baseOptions.plugins.tooltip,
@@ -685,11 +694,31 @@ export const ChartRenderer = memo(({
 
       const mergedOptions = {
         ...baseOptions,
+        onClick: (event, elements) => {
+          if (!onPointClick || !elements || elements.length === 0) return;
+          const element = elements[0];
+          const dataset = chartData.datasets?.[element.datasetIndex];
+          const point = dataset?.data?.[element.index];
+          if (point) onPointClick(point, plot);
+        },
         plugins: {
           ...baseOptions.plugins,
           legend: {
             ...baseOptions.plugins.legend,
-            display: plot.dataType !== 'science' // Hide legend for science
+            display: true, // Always show legend
+            labels: {
+              ...baseOptions.plugins.legend.labels,
+              filter: function(legendItem, chartData) {
+                // Show legend entries that have a non-empty label
+                return legendItem.text && legendItem.text !== '';
+              },
+              generateLabels: function(chart) {
+                // Generate labels only for datasets with non-empty labels
+                const original = ChartJS.defaults.plugins.legend.labels.generateLabels;
+                const labels = original.call(this, chart);
+                return labels.filter(label => label.text && label.text !== '');
+              }
+            }
           },
           tooltip: {
             ...baseOptions.plugins.tooltip,

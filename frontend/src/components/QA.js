@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import '../styles/QA.css';
 import '../styles/PipelineTable.css';
 import { baseurl, parametersByDataTypeV1, parametersByDataTypeV2, dataTypeOptions } from '../config';
@@ -17,6 +17,7 @@ import TextField from '@mui/material/TextField';
 import jsPDF from 'jspdf';
 
 function QA() {
+  const popupRef = useRef(null);
   // Fixed date range for slider: min is 2023-10-23, max is today
   const getTodayDate = () => new Date().toISOString().slice(0, 10);
   const getDate7DaysAgo = () => {
@@ -31,12 +32,13 @@ function QA() {
   const [availableObjects, setAvailableObjects] = useState([]);
   const [instLogData, setInstLogData] = useState({ events: [] });
   const [availableInstLogParts, setAvailableInstLogParts] = useState([]);
+  const [availableImageNames, setAvailableImageNames] = useState([]);
   const [qaConfig, setQaConfig] = useState({ masterframe: null, science: null });
   const [plots, setPlots] = useState([
     {
       id: 1,
-      dataType: 'science', // 'bias', 'dark', 'flat', 'science'
-      parameter: 'seeing', // Default to seeing parameter
+      dataType: 'single', // 'bias', 'dark', 'flat', 'single', 'coadd', 'diff'
+      parameter: 'seeingsd', // Default to seeing parameter
       units: [],
       filters: [],
       objects: [],
@@ -55,6 +57,7 @@ function QA() {
   });
   const [loadingStates, setLoadingStates] = useState({}); // Track loading per plot parameter
   const [sliderValues, setSliderValues] = useState({}); // Temporary slider values for visual feedback during dragging
+  const [popupContent, setPopupContent] = useState(null);
 
   // Function to get parameters for a specific data type based on version
   const getParametersForDataType = (dataType, version = 'v1') => {
@@ -68,7 +71,7 @@ function QA() {
     const annotations = {};
 
     // Map dataType to config type
-    const configType = (dataType === 'science') ? 'science' : 'masterframe';
+    const configType = (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') ? 'science' : 'masterframe';
     const configResponse = qaConfig[configType];
     
     // The stored config might be the full API response with { success, type, data }
@@ -124,7 +127,7 @@ function QA() {
 
   // Get instrument log annotations for the chart
   const getInstLogAnnotations = (plot) => {
-    const { instLogParts, units, dataType } = plot;
+    const { instLogParts, units } = plot;
     
     if (!instLogParts || instLogParts.length === 0) {
       return {};
@@ -220,11 +223,13 @@ function QA() {
     const units = new Set(availableUnits);
     const filters = new Set(availableFilters);
     const objects = new Set(availableObjects);
+    const image_names = new Set(availableImageNames);
 
     data.forEach(entry => {
       if (entry.unit) units.add(entry.unit);
       if (entry.filter) filters.add(entry.filter);
       if (entry.object) objects.add(entry.object);
+      if (entry.image_name) image_names.add(entry.image_name);
     });
 
     // Update available options
@@ -236,6 +241,9 @@ function QA() {
     }
     if (objects.size > availableObjects.length) {
       setAvailableObjects(Array.from(objects).sort());
+    }
+    if (image_names.size > availableImageNames.length) {
+      setAvailableImageNames(Array.from(image_names).sort());
     }
   }, [availableUnits, availableFilters, availableObjects]);
 
@@ -316,6 +324,7 @@ function QA() {
         }));
         
         // Extract metadata from the loaded data
+        
         extractMetadata(data, dataType);
       }
     } catch (error) {
@@ -340,13 +349,73 @@ function QA() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plots.map(p => `${p.dataType}_${p.parameter}_${p.dateMin || ''}_${p.dateMax || ''}_${p.version || 'v1'}`).join(',')]);
 
-  const addPlot = () => {
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (popupRef.current && !popupRef.current.contains(event.target)) {
+        setPopupContent(null);
+      }
+    };
+
+    if (popupContent) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [popupContent]);
+
+  useEffect(() => {
+    const handleEscKey = (event) => {
+      if (event.key === 'Escape' && popupContent) {
+        setPopupContent(null);
+      }
+    };
+    document.addEventListener('keydown', handleEscKey);
+    return () => document.removeEventListener('keydown', handleEscKey);
+  }, [popupContent]);
+
+  const handleSingleImageClick = useCallback((filename) => {
+    if (!filename) return;
+    window.open(`${baseurl}/image?filename=${encodeURIComponent(filename)}`, '_blank');
+  }, []);
+
+  const handlePlotPointClick = useCallback(async (point, plot) => {
+    if (!point || !plot) return;
+    const image_name = point.image_name;
+    
+    try {
+      const response = await fetch(`${baseurl}/single_image?image_name=${image_name}`);
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        setPopupContent({
+          type: 'error',
+          content: data.error || 'No images found for this point'
+        });
+        return;
+      }
+
+      setPopupContent({
+        type: 'images',
+        content: data.images || [],
+        names: data.names || []
+      });
+    } catch (error) {
+      
+      setPopupContent({
+        type: 'error',
+        content: 'Failed to load images for the selected point'
+      });
+    }
+  }, []);
+
+    const addPlot = () => {
     const newId = Math.max(...plots.map(p => p.id), 0) + 1;
-    const scienceParams = getParametersForDataType('science', 'v2');
+    const singleParams = getParametersForDataType('single', 'v2');
     setPlots([...plots, {
       id: newId,
-      dataType: 'science',
-      parameter: scienceParams.length > 0 ? scienceParams[0].value : 'seeing',
+      dataType: 'single',
+      parameter: singleParams.length > 0 ? singleParams[0].value : 'seeingsd',
       units: [...availableUnits], // Select all units by default
       filters: [...availableFilters], // Select all filters by default
       objects: [], // Start with no objects selected by default
@@ -394,7 +463,7 @@ function QA() {
     });
   };
 
-  const getChartData = (plot) => {
+  const getChartData = useCallback((plot) => {
     const { dataType, parameter } = plot;
     const version = plot.version || 'v1';
     // Data key includes date range and version since backend filters by date and version
@@ -412,9 +481,9 @@ function QA() {
 
     // No client-side date filtering needed - backend already filtered
     return transformChartData(dataSource, plot, (dataType) => getParametersForDataType(dataType, version));
-  };
+  }, [plotData, loadingStates]);
 
-  const getHistogramData = (plot) => {
+  const getHistogramData = useCallback((plot) => {
     const { dataType, parameter } = plot;
     const version = plot.version || 'v1';
     // Data key includes date range and version since backend filters by date and version
@@ -427,7 +496,7 @@ function QA() {
 
     // No client-side date filtering needed - backend already filtered
     return transformHistogramData(dataSource, plot, (dataType) => getParametersForDataType(dataType, version));
-  };
+  }, [plotData, loadingStates]);
 
   // Export plot data to CSV
   const exportToCSV = (plot) => {
@@ -468,10 +537,10 @@ function QA() {
     if (hasBoxPlotStats) {
       headers.push('MIN', 'Q1', 'MEDIAN', 'Q3', 'MAX');
     }
-    if (dataType === 'flat' || dataType === 'science') {
+    if (dataType === 'flat' || dataType === 'single' || dataType === 'coadd' || dataType === 'diff') {
       headers.push('FILTER');
     }
-    if (dataType === 'science') {
+    if (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') {
       headers.push('OBJECT');
     }
 
@@ -494,8 +563,13 @@ function QA() {
       // UNIT
       row.push(entry.unit || '');
       
-      // Parameter value
-      const value = entry[parameter];
+      // Parameter value - use median if available (new structure), otherwise use parameter field
+      let value;
+      if (entry.median !== null && entry.median !== undefined && !isNaN(entry.median)) {
+        value = entry.median;
+      } else {
+        value = entry[parameter];
+      }
       row.push(value !== null && value !== undefined ? value : '');
       
       // Box plot statistics (if available)
@@ -509,13 +583,13 @@ function QA() {
         );
       }
       
-      // FILTER (for flat and science)
-      if (dataType === 'flat' || dataType === 'science') {
+      // FILTER (for flat, single, coadd, and diff)
+      if (dataType === 'flat' || dataType === 'single' || dataType === 'coadd' || dataType === 'diff') {
         row.push(entry.filter || '');
       }
       
-      // OBJECT (for science)
-      if (dataType === 'science') {
+      // OBJECT (for single, coadd, and diff)
+      if (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') {
         row.push(entry.object || '');
       }
       
@@ -638,7 +712,9 @@ function QA() {
   }, [
     plots,
     plotData,
-    loadingStates
+    loadingStates,
+    getChartData,
+    getHistogramData
   ]);
 
   return (
@@ -696,11 +772,11 @@ function QA() {
                         checked={(plot.version || 'v1') === 'v1'}
                         onChange={(e) => {
                           const version = e.target.value;
-                          const scienceParams = getParametersForDataType('science', version);
+                          const singleParams = getParametersForDataType('single', version);
                           updatePlot(plot.id, { 
                             version: version,
-                            dataType: 'science',
-                            parameter: scienceParams.length > 0 ? scienceParams[0].value : 'seeing'
+                            dataType: 'single',
+                            parameter: singleParams.length > 0 ? singleParams[0].value : 'seeingsd'
                           });
                           // Clear plot data cache for this plot when version changes
                           setPlotData(prev => {
@@ -715,7 +791,7 @@ function QA() {
                           });
                         }}
                       />
-                      <span>v1</span>
+                      <span>gppy</span>
                     </label>
                     <label className="radio-label">
                       <input
@@ -745,7 +821,7 @@ function QA() {
                           });
                         }}
                       />
-                      <span>v2</span>
+                      <span>py7dt</span>
                     </label>
                   </div>
                 </div>
@@ -753,8 +829,7 @@ function QA() {
                 <div className="control-group">
                   <label>Data Type:</label>
                   <select 
-                    value={(plot.version || 'v1') === 'v1' ? 'science' : plot.dataType}
-                    disabled={(plot.version || 'v1') === 'v1'}
+                    value={plot.dataType}
                     onChange={(e) => {
                       const newDataType = e.target.value;
                       const version = plot.version || 'v1';
@@ -767,7 +842,6 @@ function QA() {
                         });
                       }, 10);
                     }}
-                    className={(plot.version || 'v1') === 'v1' ? 'disabled-select' : ''}
                   >
                     {dataTypeOptions.map(option => (
                       <option key={option.value} value={option.value}>
@@ -998,7 +1072,7 @@ function QA() {
                 </div>
               )}
 
-                    {availableFilters.length > 0 && (plot.dataType === 'flat' || plot.dataType === 'science') && (
+                    {availableFilters.length > 0 && (plot.dataType === 'flat' || plot.dataType === 'single' || plot.dataType === 'coadd' || plot.dataType === 'diff') && (
                       <div className="control-group compact">
                         <label>Filters ({plot.filters.length}/{availableFilters.length}):</label>
                         <div className="selection-controls">
@@ -1024,7 +1098,7 @@ function QA() {
                       </div>
                     )}
 
-                    {availableObjects.length > 0 && plot.dataType === 'science' && (
+                    {availableObjects.length > 0 && (plot.dataType === 'single' || plot.dataType === 'coadd' || plot.dataType === 'diff') && (
                       <div className="control-group compact">
                         <label>Objects ({plot.objects.length}/{availableObjects.length}):</label>
                         <Autocomplete
@@ -1065,7 +1139,7 @@ function QA() {
                                 />
                                 <span 
                                   className="inst-log-color-indicator"
-                                  style={{ backgroundColor: getPartColor(part) }}
+                                  style={{ '--part-color': getPartColor(part) }}
                                 ></span>
                                 {part}
                               </label>
@@ -1112,6 +1186,7 @@ function QA() {
                       toChileLocalTime={toChileLocalTime}
                       toChileLocalDate={toChileLocalDate}
                       pipelineVersion={plot.version || 'v1'}
+                      onPointClick={handlePlotPointClick}
                     />
                   );
                 })()}
@@ -1120,6 +1195,44 @@ function QA() {
           </div>
         </div>
       ))}
+      {popupContent && (
+        <div className="popup-overlay">
+          <div className="popup" ref={popupRef}>
+            <div className="popup-header">
+              <button className="close-popup" onClick={() => setPopupContent(null)}>
+                ✕
+              </button>
+            </div>
+            <div className="popup-content">
+              {popupContent.type === 'images' ? (
+                <div>
+                  <h3>Images</h3>
+                  <div className="image-gallery">
+                    {Array.isArray(popupContent.content) && popupContent.content.length > 0 ? (
+                      popupContent.content.map((imageName, index) => (
+                        <div key={index} className="image-item">
+                          <h4>{popupContent.names[index] || imageName}</h4>
+                          <img
+                            src={`${baseurl}/image?filename=${encodeURIComponent(imageName)}`}
+                            alt={popupContent.names[index] || imageName}
+                            width="200"
+                            height="200"
+                            onClick={() => handleSingleImageClick(imageName)}
+                          />
+                        </div>
+                      ))
+                    ) : (
+                      <p className="no-images">No image found</p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <pre className="log-content">{popupContent.content || 'Error loading content'}</pre>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

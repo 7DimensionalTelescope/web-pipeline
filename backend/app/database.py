@@ -3,253 +3,243 @@ Database connection module for the web pipeline backend.
 Provides access to the pipeline database using the existing database services.
 """
 
-import os
 import sys
-from typing import List, Dict, Optional, Union, Any
-from datetime import date, datetime
-import json
+from typing import List, Dict, Optional, Any
+from datetime import datetime, timezone
+from .const import FILTERS
 
 # Add the pipeline path to sys.path to import the database services
 pipeline_path = "/home/7dt/pipeline"
 if pipeline_path not in sys.path:
     sys.path.insert(0, pipeline_path)
 
-from gppy.services.database import (
+from pipeline.services.database import (  # type: ignore
     DatabaseHandler,
-    RawImageQuery,
 )
 
-class DatabaseConnection:
+class DatabaseV1Handler:
     """Database connection wrapper for the web pipeline backend"""
     
     def __init__(self):
         """Initialize database connection"""
-        self.db_handler = None
-        self.pipeline_db = None
-        self.qa_db = None
-        self.is_connected = False
-        
-        if DatabaseHandler is not None:
-            try:
-                self.db_handler = DatabaseHandler()
-                self.pipeline_db = self.db_handler.pipeline_db
-                self.qa_db = self.db_handler.qa_db
-                self.is_connected = True
-                print("Database connection established successfully")
-            except Exception as e:
-                print(f"Failed to establish database connection: {e}")
-                self.is_connected = False
-        else:
-            print("Database services not available")
-    
-    def get_pipeline_data(self, date: str, masterframe: bool = False, 
-                         unit: Optional[str] = None, obj: Optional[str] = None, 
-                         filt: Optional[str] = None, mf_type: Optional[str] = None) -> List[Dict[str, Any]]:
-        """
-        Get pipeline data from database instead of scanning folders
-        
-        Args:
-            date: Date string in YYYY-MM-DD format
-            masterframe: Whether to get masterframe data
-            unit: Unit name for masterframe queries
-            obj: Object name for science queries
-            filt: Filter name for science queries
-            mf_type: Masterframe type filter ('dark' or 'flat') - filters by QA records
-            
-        Returns:
-            List of pipeline data dictionaries
-        """
-        if not self.is_connected or not self.pipeline_db:
-            return []
-        
-        try:
-            if masterframe:
-                # Query masterframe data
-                filters = {
-                    'run_date': date,
-                    'data_type': 'masterframe'
-                }
-                if unit:
-                    filters['unit'] = unit
-                
-                pipeline_records = self.pipeline_db.read_pipeline_data(**filters)
-                
-                record_list = pipeline_records if isinstance(pipeline_records, list) else [pipeline_records]
-                
-                # Fix dark/flat parsing - psycopg returns jsonb as lists, but from_row doesn't handle it correctly
-                # So we need to get the raw values from the database
-                records_dict = []
-                for record in record_list:
-                    record_dict = record.to_dict()
-                    
-                    # Fix dark/flat arrays by querying raw database values
-                    # The ORM's from_row method doesn't correctly parse jsonb that's already a list
-                    try:
-                        pipeline_id = getattr(record, 'id', None)
-                        if pipeline_id:
-                            # Query raw database to get actual dark/flat values
-                            with self.pipeline_db.get_connection() as conn:
-                                with conn.cursor() as cur:
-                                    cur.execute(
-                                        "SELECT dark, flat FROM pipeline_process WHERE id = %s",
-                                        (pipeline_id,)
-                                    )
-                                    result = cur.fetchone()
-                                    if result:
-                                        dark_raw, flat_raw = result
-                                        # Handle both list (from jsonb) and string (json) formats
-                                        if isinstance(dark_raw, list):
-                                            record_dict['dark'] = dark_raw
-                                        elif isinstance(dark_raw, str) and dark_raw:
-                                            record_dict['dark'] = json.loads(dark_raw)
-                                        else:
-                                            record_dict['dark'] = []
-                                        
-                                        if isinstance(flat_raw, list):
-                                            record_dict['flat'] = flat_raw
-                                        elif isinstance(flat_raw, str) and flat_raw:
-                                            record_dict['flat'] = json.loads(flat_raw)
-                                        else:
-                                            record_dict['flat'] = []
-                    except Exception as e:
-                        # If query fails, use whatever is in the record (may be empty)
-                        print(f"Warning: Could not fix dark/flat for pipeline_id={pipeline_id}: {e}")
-                    
-                    records_dict.append(record_dict)
-                
-                # If filtering by type (dark/flat), filter by array contents
-                if mf_type and mf_type.lower() in ['dark', 'flat']:
-                    type_key = mf_type.lower()
-                    filtered_records = [
-                        record for record in records_dict
-                        if isinstance(record.get(type_key), list) and len(record.get(type_key, [])) > 0
-                    ]
-                    return filtered_records
-                
-                return records_dict
-            else:
-                # Query science data
-                filters = {
-                    'run_date': date,
-                    'data_type': 'science'
-                }
-                if obj:
-                    filters['obj'] = obj
-                if filt:
-                    filters['filt'] = filt
-                
-                pipeline_records = self.pipeline_db.read_pipeline_data(**filters)
-                
-                if isinstance(pipeline_records, list):
-                    return [record.to_dict() for record in pipeline_records]
-                elif pipeline_records:
-                    return [pipeline_records.to_dict()]
-                else:
-                    return []
-                    
-        except Exception as e:
-            print(f"Error querying pipeline data: {e}")
-            return []
-    
-    
-    def get_raw_data_status(self, date: str) -> bool:
-        """
-        Check if raw data exists for a given date using database query
-        
-        Args:
-            date: Date string in YYYY-MM-DD format
-            
-        Returns:
-            True if raw data exists, False otherwise
-        """
-        if not self.is_connected or not RawImageQuery:
-            return False
-        
-        try:
-            # Query for any raw images on the given date
-            query = RawImageQuery().on_date(date).of_types(['sci', 'bias', 'dark', 'flat'])
-            results = query.fetch()
-            
-            # Check if any results exist
-            for img_type, files in results.items():
-                if files:
-                    return True
-            return False
-            
-        except Exception as e:
-            print(f"Error checking raw data status: {e}")
-            return False
-    
-    def get_qa_plot_data(self, qa_type: str) -> List[Dict[str, Any]]:
-        """
-        Get QA data for plotting purposes
-        
-        Args:
-            qa_type: Type of QA data ('bias', 'dark', 'flat', 'science')
-            
-        Returns:
-            List of QA data dictionaries formatted for plotting
-        """
-        if not self.is_connected or not self.qa_db:
-            return []
-        
-        try:
-            # Validate qa_type
-            valid_types = {'bias', 'dark', 'flat', 'science'}
-            if qa_type not in valid_types:
-                return []
-            
-            # Get QA data
-            qa_records = self.qa_db.get_enhanced_qa_records(qa_type=qa_type)
-            
-            return qa_records
-                
-        except Exception as e:
-            print(f"Error getting QA plot data: {e}")
-            return []
-    
-    def get_qa_plot_data_by_date_range(self, qa_type: str, start_date: str = None, end_date: str = None) -> List[Dict[str, Any]]:
-        """
-        Get QA data for plotting within a date range
-        
-        Args:
-            qa_type: Type of QA data ('bias', 'dark', 'flat', 'bpmask')
-            start_date: Start date in YYYY-MM-DD format
-            end_date: End date in YYYY-MM-DD format
-            
-        Returns:
-            List of QA data dictionaries formatted for plotting
-        """
-        if not self.is_connected or not self.qa_db:
-            return []
-        
-        try:
-            # For now, get all data and filter by date in Python
-            # In the future, this could be optimized with SQL date filtering
-            all_data = self.get_qa_plot_data(qa_type, limit=5000)
-            
-            if not all_data:
-                return []
-            
-            # Filter by date range if specified
-            filtered_data = []
-            for record in all_data:
-                if record.get('created_at'):
-                    record_date = record['created_at'][:10]  # Extract YYYY-MM-DD
-                    
-                    if start_date and record_date < start_date:
-                        continue
-                    if end_date and record_date > end_date:
-                        continue
-                    
-                    filtered_data.append(record)
-            
-            return filtered_data
-                
-        except Exception as e:
-            print(f"Error getting QA plot data by date range: {e}")
-            return []
-    
+        self.database_handler = DatabaseHandler().process_status
 
-# Global database connection instance
-db_connection = DatabaseConnection()
+    
+    def get_image_qa(self, param: Optional[str] = None, 
+                                 date_min: Optional[str] = None, date_max: Optional[str] = None, group_limit: int = 14) -> List[Dict[str, Any]]:
+
+        try:
+            # Map parameter names to database column names
+            param_to_column = {
+                "seeing": "seeing",
+                "zp": "zp",
+                "zp_auto": "zp",  # v1 uses zp, not zp_auto
+                "skyval": "skyval",
+                "skysig": "skysig",
+                "ul5": "ul5",
+                "ul5_5": "ul5",  # v1 uses ul5, not ul5_5
+                "astro_rms": "astro_rms",
+                "rsep_rms": "astro_rms",  # v1 uses astro_rms
+                "ellip": "ellip",
+                "elong": "elong",
+                "airmass": "airmass",
+                "phot_nstars": "phot_nstars",
+            }
+            
+            with self.database_handler.get_connection() as conn:
+                with conn.cursor() as cur:
+                    # Build WHERE clause for count and main queries
+                    where_clauses = ["ps.processing_version = 'v1.0'"]
+                    count_params = []
+                    
+                    if date_min:
+                        where_clauses.append("DATE(sf.obstime) >= %s")
+                        count_params.append(date_min)
+                    
+                    if date_max:
+                        where_clauses.append("DATE(sf.obstime) <= %s")
+                        count_params.append(date_max)
+                    
+                    where_clause = " AND ".join(where_clauses)
+                    
+                    # Note: param is always specified
+                    if param not in param_to_column:
+                        return []
+                    db_column = param_to_column[param]
+                    
+                    # Force grouping if date filters are not specified (for performance)
+                    force_grouping = not (date_min and date_max)
+                    
+                    # Check if date range is > group_limit days
+                    date_range_large = False
+                    if date_min and date_max:
+                        try:
+                            min_date = datetime.strptime(date_min, '%Y-%m-%d')
+                            max_date = datetime.strptime(date_max, '%Y-%m-%d')
+                            days_diff = (max_date - min_date).days
+                            date_range_large = days_diff > group_limit
+                        except ValueError:
+                            pass
+                    
+                    # Skip count query if we're forcing grouping (optimization)
+                    if not force_grouping:
+                        # Check count to decide if we need grouping (for performance)
+                        count_query = f"""
+                            SELECT COUNT(*)
+                            FROM survey_processedscienceframe ps
+                            LEFT JOIN survey_scienceframe sf ON ps.raw_frame_id = sf.id
+                            WHERE {where_clause}
+                            AND ps.{db_column} IS NOT NULL
+                        """
+                        
+                        if count_params:
+                            cur.execute(count_query, tuple(count_params))
+                        else:
+                            cur.execute(count_query)
+                        total_count = cur.fetchone()[0]
+                    
+                    # Base columns for the response shape
+                    base_columns = [
+                        "ps.processing_version as qa_type",
+                        "sf.obstime as date_obs",
+                        "fu.name as unit",
+                        "f.name as filter",
+                        "sf.object_name as object",
+                        "DATE(sf.obstime)::text as run_date",
+                    ]
+                    
+                    # Join with survey_scienceframe to get unit and object info
+                    # Join with facility_filter to get filter name
+                    # Join with facility_unit to get unit name
+                    join_clause = """
+                        LEFT JOIN survey_scienceframe sf ON ps.raw_frame_id = sf.id
+                        LEFT JOIN facility_filter f ON sf.filter_id = f.id
+                        LEFT JOIN facility_unit fu ON sf.unit_id = fu.id
+                    """
+                    
+                    # If date range > group_limit days OR dates not specified, use grouping
+                    if date_range_large or force_grouping:
+                        # Group by date (day), unit, and filter, calculate statistics
+                        query = f"""
+                            SELECT 
+                                ps.processing_version as qa_type,
+                                DATE_TRUNC('day', sf.obstime) as date_obs,
+                                fu.name as unit,
+                                f.name as filter,
+                                NULL as object,
+                                DATE(sf.obstime)::text as run_date,
+                                MIN(ps.{db_column}) as {param}_min,
+                                PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY ps.{db_column}) as {param}_q1,
+                                PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ps.{db_column}) as {param}_median,
+                                PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY ps.{db_column}) as {param}_q3,
+                                MAX(ps.{db_column}) as {param}_max
+                            FROM survey_processedscienceframe ps
+                            {join_clause}
+                            WHERE {where_clause}
+                            AND ps.{db_column} IS NOT NULL
+                            GROUP BY 
+                                ps.processing_version,
+                                DATE_TRUNC('day', sf.obstime),
+                                fu.name,
+                                f.name,
+                                DATE(sf.obstime)
+                            ORDER BY DATE_TRUNC('day', sf.obstime) DESC
+                        """
+                    else:
+                        # No grouping needed, return all records
+                        selected_columns = base_columns + [f"ps.{db_column}"]
+                        
+                        query = f"""
+                            SELECT 
+                                {', '.join(selected_columns)}
+                            FROM survey_processedscienceframe ps
+                            {join_clause}
+                            WHERE {where_clause}
+                            AND ps.{db_column} IS NOT NULL
+                            ORDER BY sf.obstime DESC
+                        """
+                    
+                    # Execute query with date parameters if provided
+                    if count_params:
+                        cur.execute(query, tuple(count_params))
+                    else:
+                        cur.execute(query)
+                    rows = cur.fetchall()
+                    
+                    enhanced_records = []
+                    should_group = date_range_large or force_grouping
+                    
+                    for row in rows:
+                        if should_group:
+                            # Grouped data: format as RFC 2822 and shift date based on filter index
+                            date_obs_value = row[1]
+                            filter_name = row[3]  # filter is at index 3
+                            
+                            # Get filter index and calculate shift
+                            filter_shift = 0.0
+                            if filter_name and filter_name in FILTERS:
+                                filter_index = FILTERS.index(filter_name)
+                                filter_shift = filter_index / (len(FILTERS) + 1)
+                            
+                            if isinstance(date_obs_value, datetime):
+                                # Shift the date by filter_shift days
+                                from datetime import timedelta
+                                shifted_dt = date_obs_value + timedelta(days=filter_shift)
+                                # Convert to UTC and format as RFC 2822
+                                if shifted_dt.tzinfo:
+                                    utc_dt = shifted_dt.astimezone(timezone.utc)
+                                else:
+                                    utc_dt = shifted_dt.replace(tzinfo=timezone.utc)
+                                date_obs_formatted = utc_dt.strftime('%a, %d %b %Y %H:%M:%S GMT')
+                            elif isinstance(date_obs_value, str):
+                                # Try to parse and format
+                                try:
+                                    from dateutil import parser
+                                    dt = parser.parse(date_obs_value)
+                                    # Shift the date by filter_shift days
+                                    from datetime import timedelta
+                                    shifted_dt = dt + timedelta(days=filter_shift)
+                                    if shifted_dt.tzinfo:
+                                        utc_dt = shifted_dt.astimezone(timezone.utc)
+                                    else:
+                                        utc_dt = shifted_dt.replace(tzinfo=timezone.utc)
+                                    date_obs_formatted = utc_dt.strftime('%a, %d %b %Y %H:%M:%S GMT')
+                                except:
+                                    date_obs_formatted = date_obs_value
+                            else:
+                                date_obs_formatted = None
+                            
+                            # Grouped data with statistics - use "median" as key, statistics at top level
+                            record_dict = {
+                                "qa_type": row[0],
+                                "date_obs": date_obs_formatted,
+                                "unit": row[2],
+                                "filter": row[3],
+                                "object": row[4],
+                                "run_date": row[5],
+                                "median": float(row[8]) if len(row) > 8 and row[8] is not None else None,
+                                "min": float(row[6]) if len(row) > 6 and row[6] is not None else None,
+                                "q1": float(row[7]) if len(row) > 7 and row[7] is not None else None,
+                                "q3": float(row[9]) if len(row) > 9 and row[9] is not None else None,
+                                "max": float(row[10]) if len(row) > 10 and row[10] is not None else None,
+                            }
+                        else:
+                            # Not grouped: return datetime as-is (no formatting needed)
+                            # Not grouped - return single value with parameter name
+                            record_dict = {
+                                "qa_type": row[0],
+                                "date_obs": row[1],  # Return datetime as-is
+                                "unit": row[2],
+                                "filter": row[3],
+                                "object": row[4],
+                                "run_date": row[5],
+                                param: float(row[6]) if len(row) > 6 and row[6] is not None else None,
+                            }
+                        enhanced_records.append(record_dict)
+                    
+                    return enhanced_records
+                    
+        except Exception as e:
+            print(f"Error getting v1.0 science plot data: {e}")
+            return []
+

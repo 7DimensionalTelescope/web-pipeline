@@ -27,19 +27,33 @@
   padding-top: 10px;
 }
 
-.controls {
+.controls-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  width: 100%;
+}
+
+.controls-filters {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  width: 100%;
   align-items: center;
+  flex: 1;
+  min-width: 0;
 }
 
-.controls h4 {
+.controls-filters h4 {
   margin: 0;
   font-size: 14px;
   font-weight: 500;
   color: #333;
+}
+
+.header-refresh-icon-btn {
+  flex-shrink: 0;
 }
 
 .date-input,
@@ -111,14 +125,6 @@
   height: 12px;
   margin: 0;
   accent-color: #1976D2;
-}
-
-/* Labels (Date, Search, Units) */
-.controls h4 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 500;
-  color: #333;
 }
 
 /* Caveat Text */
@@ -513,7 +519,7 @@
 /* Media Queries for Responsiveness */
 @media (min-width: 768px) {
   .pipeline-container {
-    max-width: 1200px;
+    max-width: 1800px;
     margin: 20px auto;
     padding: 30px;
     box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
@@ -532,7 +538,11 @@
     padding-top: 20px;
   }
 
-  .controls {
+  .controls-toolbar {
+    flex-wrap: nowrap;
+  }
+
+  .controls-filters {
     flex-wrap: nowrap;
     gap: 15px;
   }
@@ -689,7 +699,12 @@
 
 @media (max-width: 480px) {
 
-  .controls {
+  .controls-toolbar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .controls-filters {
     flex-wrap: wrap;
     gap: 10px;
   }
@@ -794,32 +809,62 @@
   background: #e3eaf2;
 }
 
+/* Science filter grid: 10 equal columns, flush cells (no gap) */
 .filter-mini-table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 400px;
+  max-width: 520px;
+  margin: 0;
   border-collapse: collapse;
-  margin: 0 auto;
+  border-spacing: 0;
 }
+
+.filter-mini-table .filter-mini-col {
+  width: 10%;
+}
+
 .filter-mini-table td {
+  box-sizing: border-box;
   text-align: center;
-  min-width: 32px;
-  padding: 2px 6px;
-  font-size: 0.85em;
-  border: none;
-  font-weight: 400;
+  vertical-align: middle;
+  padding: 0;
+  height: 24px;
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.1;
+  border: 1px solid #dee2e6;
+  border-radius: 0;
+  overflow: hidden;
 }
-.filter-present {
-  font-weight: 400;
-  color: #222;
-  background: #eaf6e6;
-  border-radius: 4px;
-  padding: 2px 6px;
-  font-size: 0.85em;
+
+.filter-mini-table td.filter-present {
+  color: #1a1a1a;
+  background: var(--filter-bg-color, #eaf6e6);
+  border-color: #cfd6dc;
 }
-.filter-absent {
-  font-weight: 400;
-  color: #bbb;
-  background: none;
-  padding: 2px 6px;
-  font-size: 0.85em;
+
+.filter-mini-table td.filter-absent {
+  color: #b0b4ba;
+  background: #f8f9fa;
+  border-color: #e9ecef;
+}
+
+.filter-mini-table td.filter-mini-table-pad {
+  background: transparent;
+  border-color: transparent;
+  pointer-events: none;
+}
+
+.filter-cell-content {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 0;
+  padding: 0 1px;
+  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
+  font-variant-numeric: tabular-nums;
 }
 
 .universal-header th {
@@ -854,10 +899,6 @@
 .group-col, .pipeline-row td {
   font-weight: 400;
 }
-.filter-mini-table td {
-  border: 1px solid #e0e0e0;
-}
-
 .science-table th.group-col, .science-table td.group-col {
   width: 70px;
 }
@@ -867,8 +908,11 @@
 .science-table th:nth-child(2), .science-table td:nth-child(2) { /* Object */
   width: 70px;
 }
-.science-table th:nth-child(3), .science-table td:nth-child(3) { /* Filters */
-  width: 100px;
+.science-table th:nth-child(3), .science-table td:nth-child(3) { /* Filters / mini-table */
+  width: auto;
+  min-width: 400px;
+  max-width: 540px;
+  vertical-align: middle;
 }
 .science-table th:nth-child(4), .science-table td:nth-child(4) { /* Warnings */
   width: 80px;

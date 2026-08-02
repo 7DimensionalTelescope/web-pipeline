@@ -8,8 +8,14 @@ import CircularProgress from '@mui/material/CircularProgress';
 import DescriptionIcon from '@mui/icons-material/Description';
 import SettingsIcon from '@mui/icons-material/Settings';
 import BugReportIcon from '@mui/icons-material/BugReport';
+import ImageIcon from '@mui/icons-material/Image';
+import ArchiveIcon from '@mui/icons-material/Archive';
+import DeleteIcon from '@mui/icons-material/Delete';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import PasswordForm from './PasswordForm';
 
 const Queue = () => {
+  const ROWS_PER_PAGE = 100;
   const popupRef = useRef(null);
   const [queueData, setQueueData] = useState([]);
   const [error, setError] = useState(null);
@@ -19,13 +25,52 @@ const Queue = () => {
   ]);
   const [showLoading, setShowLoading] = useState(true);
   const [popupContent, setPopupContent] = useState(null);
-  
-  // Filter states
+  const [isPasswordFormOpen, setIsPasswordFormOpen] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null);
+  const [visibleRows, setVisibleRows] = useState(ROWS_PER_PAGE);
+  const [configNameFilter, setConfigNameFilter] = useState("");
+
+  // Filter states (status keys are merged from queue data when it loads)
   const [filters, setFilters] = useState({
-    run: { 'daily': true, 'too': true, 'user-input': true },
-    group: { 'preprocess': true, 'science': true },
-    status: { 'pending': true, 'ready': true, 'processing': true, 'completed': true, 'failed': true}
+    run: { daily: true, too: true, "user-input": true, reprocess: true },
+    group: { preprocess: true, science: true },
+    status: {},
   });
+
+  const normalizeStatusKey = (s) => (s == null || s === "" ? "unknown" : String(s)).toLowerCase();
+
+  const statusOptionsInData = React.useMemo(() => {
+    const set = new Set();
+    queueData.forEach((item) => {
+      set.add(normalizeStatusKey(item.status));
+    });
+    const order = ["processing", "ready", "pending", "completed", "failed", "stashed"];
+    const list = Array.from(set);
+    list.sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia === -1 && ib === -1) return a.localeCompare(b);
+      if (ia === -1) return 1;
+      if (ib === -1) return -1;
+      return ia - ib;
+    });
+    return list;
+  }, [queueData]);
+
+  useEffect(() => {
+    setFilters((prev) => {
+      let changed = false;
+      const nextStatus = { ...prev.status };
+      statusOptionsInData.forEach((s) => {
+        if (nextStatus[s] === undefined) {
+          nextStatus[s] = true;
+          changed = true;
+        }
+      });
+      if (!changed) return prev;
+      return { ...prev, status: nextStatus };
+    });
+  }, [statusOptionsInData]);
 
   // Fetch scheduler data
   const fetchQueueData = useCallback(async (showSpinner = false) => {
@@ -134,19 +179,123 @@ const Queue = () => {
       });
   }, []);
 
+  // Build query string for images endpoint
+  const buildQueryString = useCallback((row, extraParams = {}) => {
+    // Convert nightdate from GMT format to YYYY-MM-DD format if available
+    const dateStr = row.nightdate ? new Date(row.nightdate).toISOString().slice(0, 10) : (row.date || '');
+    
+    const baseParams = {
+      nightdate: dateStr,
+      obj: row.object || row.obj || '',
+      unit: row.unit || '',
+      filt: row.filter || row.filt || '',
+      ...extraParams
+    };
+    return new URLSearchParams(baseParams).toString();
+  }, []);
+
+  const handleImageClick = useCallback(async (row) => {
+    try {
+      const response = await axios.get(baseurl+`/images?config=${(row.config)}`);
+      if (!response.data.success) {
+        console.error('Error fetching images:', response.data.error);
+        setPopupContent(response.data.error || 'Error loading images');
+        return;
+      }
+      setPopupContent({
+        type: 'images',
+        rowData: row,
+        content: response.data.images || [],
+        names: response.data.names
+      });
+    } catch (err) {
+      console.error('Error fetching images:', err);
+      setPopupContent({ type: 'error', content: 'Failed to load images' });
+    }
+  }, [buildQueryString]);
+
+  const handleSingleImageClick = useCallback(async (filename) => {
+    try {
+      const response = await axios.get(baseurl+`/image?filename=${filename}`, {
+        responseType: 'blob'  // Set the responseType to 'blob' to handle image data
+      });
+      const imageBlob = response.data;
+      const imageUrl = URL.createObjectURL(imageBlob);  // Create an object URL for the image
+      window.open(imageUrl, '_blank');
+    } catch (err) {
+      console.error('Error fetching image:', err);
+    }
+  }, []);
+
+  const handleStashClick = useCallback(async (index) => {
+    try {
+      const response = await axios.post(baseurl + `/stash-task?index=${index}`);
+      fetchQueueData(true);
+    } catch (err) {
+      console.error('Error calling stash-task:', err);
+      alert('Failed to stash task');
+    }
+  }, [fetchQueueData]);
+
+  const handleRemoveClick = useCallback(async (index) => {
+    try {
+      const response = await axios.post(baseurl + `/remove-task?index=${index}`);
+      fetchQueueData(true);
+    } catch (err) {
+      console.error('Error calling remove-task:', err);
+      alert('Failed to remove task');
+    }
+  }, [fetchQueueData]);
+
+  const handleRerunClick = useCallback(async (index) => {
+    try {
+      const response = await axios.post(baseurl + `/rerun-task?index=${index}`);
+      fetchQueueData(true);
+    } catch (err) {
+      console.error('Error calling rerun-task:', err);
+      alert('Failed to rerun task');
+    }
+  }, [fetchQueueData]);
+
+  const requestPasswordForAction = useCallback((action) => {
+    setPendingAction(() => action);
+    setIsPasswordFormOpen(true);
+  }, []);
+
+  const handlePasswordSubmit = useCallback(async () => {
+    setIsPasswordFormOpen(false);
+
+    if (!pendingAction) {
+      return;
+    }
+
+    const actionToRun = pendingAction;
+    setPendingAction(null);
+    await actionToRun();
+  }, [pendingAction]);
+
+  const handlePasswordCancel = useCallback(() => {
+    setIsPasswordFormOpen(false);
+    setPendingAction(null);
+  }, []);
+
   // Utility for status color
   function getStatusColor(status) {
     switch (status?.toLowerCase()) {
-      case 'processing':
-        return '#FFA500'; // orange
-      case 'pending':
-        return '#6c757d'; // gray
-      case 'completed':
-        return '#28A745'; // green
-      case 'failed':
-        return '#FF0000'; // red
+      case "processing":
+        return "#FFA500"; // orange
+      case "pending":
+        return "#6c757d"; // gray
+      case "ready":
+        return "#17a2b8"; // teal
+      case "completed":
+        return "#28A745"; // green
+      case "failed":
+        return "#FF0000"; // red
+      case "stashed":
+        return "#6f42c1"; // purple
       default:
-        return '#6c757d';
+        return "#6c757d";
     }
   }
 
@@ -186,7 +335,7 @@ const Queue = () => {
       },
       {
         header: "Group",
-        accessorKey: "type",
+        accessorKey: "config_type",
         enableSorting: true,
         cell: ({ getValue }) => {
           const value = getValue();
@@ -206,11 +355,12 @@ const Queue = () => {
         enableSorting: true,
         sortingFn: (rowA, rowB) => {
           const statusOrder = {
-            'processing': 5,
-            'ready': 4,
-            'pending': 3,
-            'completed': 2,
-            'failed': 1
+            'processing': 6,
+            'ready': 5,
+            'pending': 4,
+            'completed': 3,
+            'failed': 2,
+            'stashed': 1
           };
           const statusA = ((rowA.getValue('status') || '').toString()).toLowerCase();
           const statusB = ((rowB.getValue('status') || '').toString()).toLowerCase();
@@ -318,63 +468,102 @@ const Queue = () => {
         header: "Actions",
         id: "actions",
         enableSorting: false,
-        cell: ({ row }) => (
-          <div className="action-buttons">
-            <button 
-              className="icon-btn" 
-              title="Config" 
-              onClick={() => handleContentClick(row.original, 'config')}
-            >
-              <SettingsIcon fontSize="small" />
-            </button>
-            <button 
-              className="icon-btn" 
-              title="Log" 
-              onClick={() => handleContentClick(row.original, 'log')}
-            >
-              <DescriptionIcon fontSize="small" />
-            </button>
-            <button 
-              className="icon-btn" 
-              title="Debug" 
-              onClick={() => handleContentClick(row.original, 'debug')}
-            >
-              <BugReportIcon fontSize="small" />
-            </button>
-          </div>
-        ),
+        cell: ({ row, table }) => {
+          
+          return (
+            <div className="action-buttons">
+              <button 
+                className="icon-btn" 
+                title="Image" 
+                onClick={() => handleImageClick(row.original)}
+              >
+                <ImageIcon fontSize="small" />
+              </button>
+              <button 
+                className="icon-btn" 
+                title="Config" 
+                onClick={() => handleContentClick(row.original, 'config')}
+              >
+                <SettingsIcon fontSize="small" />
+              </button>
+              <button 
+                className="icon-btn" 
+                title="Log" 
+                onClick={() => handleContentClick(row.original, 'log')}
+              >
+                <DescriptionIcon fontSize="small" />
+              </button>
+              <button 
+                className="icon-btn" 
+                title="Debug" 
+                onClick={() => handleContentClick(row.original, 'debug')}
+              >
+                <BugReportIcon fontSize="small" />
+              </button>
+              <button 
+                className="icon-btn" 
+                title="Stash" 
+                onClick={() => requestPasswordForAction(() => handleStashClick(row.original.index))}
+              >
+                <ArchiveIcon fontSize="small" />
+              </button>
+              <button 
+                className="icon-btn" 
+                title="Remove" 
+                onClick={() => requestPasswordForAction(() => handleRemoveClick(row.original.index))}
+              >
+                <DeleteIcon fontSize="small" />
+              </button>
+              <button 
+                className="icon-btn" 
+                title="Rerun" 
+                onClick={() => requestPasswordForAction(() => handleRerunClick(row.original.index))}
+              >
+                <RefreshIcon fontSize="small" />
+              </button>
+            </div>
+          );
+        },
       },
     ],
-    [handleContentClick]
+    [handleContentClick, handleImageClick, handleStashClick, handleRemoveClick, handleRerunClick, queueData, buildQueryString, requestPasswordForAction]
   );
 
 
   // Filter data based on selected filters
   const filteredQueueData = React.useMemo(() => {
-    return queueData.filter(item => {
-      // Filter by run (input_type)
-      const run = (item.input_type || '').toLowerCase();
+    const q = configNameFilter.trim().toLowerCase();
+    return queueData.filter((item) => {
+      // Filter by run (input_type); normalize underscores to match filter keys
+      const run = (item.input_type || "").toLowerCase().replace(/_/g, "-");
       const runFilters = filters.run;
-      if (run === 'daily' && !runFilters['daily']) return false;
-      if (run === 'too' && !runFilters['too']) return false;
-      if ((run === 'user-input' || run === 'user_input') && !runFilters['user-input']) return false;
-      // If run doesn't match any known filter, check if any run filter is enabled
-      if (!['daily', 'too', 'user-input', 'user_input'].includes(run)) {
-        const hasAnyRunFilter = Object.values(runFilters).some(v => v);
+      if (run === "daily" && !runFilters.daily) return false;
+      if (run === "too" && !runFilters.too) return false;
+      if (run === "reprocess" && !runFilters.reprocess) return false;
+      if (run === "user-input" && !runFilters["user-input"]) return false;
+      if (!["daily", "too", "reprocess", "user-input"].includes(run)) {
+        const hasAnyRunFilter = Object.values(runFilters).some((v) => v);
         if (!hasAnyRunFilter) return false;
       }
-      
-      // Filter by group (type)
-      const group = (item.type || '').toLowerCase();
+
+      // Filter by group (config_type)
+      const group = (item.config_type || "").toLowerCase();
       if (!filters.group[group]) return false;
-      
-      // Filter by status
-      const status = (item.status || '').toLowerCase();
-      if (!filters.status[status]) return false;
-      
+
+      // Filter by status (keys synced from data; unchecked hides rows)
+      const status = normalizeStatusKey(item.status);
+      if (filters.status[status] === false) return false;
+
+      // Filter by config path or basename (substring, case-insensitive)
+      if (q) {
+        const cfg = (item.config || item.config_file || "").toLowerCase();
+        const base = (cfg.split("/").pop() || "").toLowerCase();
+        if (!cfg.includes(q) && !base.includes(q)) return false;
+      }
+
       return true;
     });
-  }, [queueData, filters]);
+  }, [queueData, filters, configNameFilter]);
 
   const table = useReactTable({
     data: filteredQueueData,
@@ -399,7 +588,7 @@ const Queue = () => {
       return acc;
     }, {});
     const byGroup = queueData.reduce((acc, item) => {
-      const group = item.type || 'Unknown';
+      const group = item.config_type || 'Unknown';
       acc[group] = (acc[group] || 0) + 1;
       return acc;
     }, {});
@@ -416,6 +605,14 @@ const Queue = () => {
       }
     }));
   };
+
+  useEffect(() => {
+    setVisibleRows(ROWS_PER_PAGE);
+  }, [filters, sorting, configNameFilter]);
+
+  const sortedRows = table.getRowModel().rows;
+  const visibleTableRows = sortedRows.slice(0, visibleRows);
+  const hasMoreRows = sortedRows.length > visibleRows;
 
 
   return (
@@ -500,7 +697,7 @@ const Queue = () => {
             <div className="filter-group">
               <div className="filter-group-title">Run</div>
               <div className="filter-options">
-                {['daily', 'too', 'user-input'].map(run => (
+                {['daily', 'too', 'reprocess', 'user-input'].map(run => (
                   <label 
                     key={run} 
                     className="filter-label"
@@ -512,7 +709,7 @@ const Queue = () => {
                       className="filter-checkbox"
                     />
                     <span className="filter-label-text">
-                      {run === 'too' ? 'ToO' : run === 'user-input' ? 'User-input' : run.charAt(0).toUpperCase() + run.slice(1)}
+                      {run === 'too' ? 'ToO' : run === 'reprocess' ? 'Reprocess' : run === 'user-input' ? 'User-input' : run.charAt(0).toUpperCase() + run.slice(1)}
                     </span>
                   </label>
                 ))}
@@ -542,27 +739,47 @@ const Queue = () => {
               </div>
             </div>
 
-            {/* Status Filter */}
-            <div className="filter-group">
+            {/* Status filter: one checkbox per status present in current queue data */}
+            <div className="filter-group filter-group--status">
               <div className="filter-group-title">Status</div>
               <div className="filter-options">
-                {['pending', 'ready', 'processing', 'completed', 'failed'].map(status => (
-                  <label 
-                    key={status} 
-                    className="filter-label"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={filters.status[status] || false}
-                      onChange={() => handleFilterChange('status', status)}
-                      className="filter-checkbox"
-                    />
-                    <span className="filter-label-text">
-                      {status.charAt(0).toUpperCase() + status.slice(1)}
-                    </span>
-                  </label>
-                ))}
+                {statusOptionsInData.length === 0 ? (
+                  <span className="summary-no-data">No statuses in queue</span>
+                ) : (
+                  statusOptionsInData.map((status) => {
+                    const count = queueData.filter(
+                      (item) => normalizeStatusKey(item.status) === status
+                    ).length;
+                    return (
+                      <label key={status} className="filter-label">
+                        <input
+                          type="checkbox"
+                          checked={filters.status[status] !== false}
+                          onChange={() => handleFilterChange("status", status)}
+                          className="filter-checkbox"
+                        />
+                        <span className="filter-label-text">
+                          {status.charAt(0).toUpperCase() + status.slice(1)}
+                          <span className="filter-status-count"> ({count})</span>
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
               </div>
+            </div>
+
+            {/* Config name / path substring filter */}
+            <div className="filter-group filter-group--config">
+              <div className="filter-group-title">Config</div>
+              <input
+                type="text"
+                className="filter-config-input"
+                placeholder="Filter by config path or name…"
+                value={configNameFilter}
+                onChange={(e) => setConfigNameFilter(e.target.value)}
+                aria-label="Filter by config name or path"
+              />
             </div>
           </div>
           
@@ -578,40 +795,51 @@ const Queue = () => {
           ) : (
             <div className="table-wrapper">
               <table className="pipeline-table">
-            <thead>
-              {table.getHeaderGroups().map((headerGroup) => (
-                <tr key={headerGroup.id}>
-                  {headerGroup.headers.map((header) => (
-                    <th
-                      key={header.id}
-                      onClick={header.column.getCanSort() ? header.column.getToggleSortingHandler() : undefined}
-                      className={header.column.getCanSort() ? "sortable-header" : ""}
-                    >
-                      {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
-                      {header.column.getCanSort() && (
-                        <span className="sort-icon">
-                          {header.column.getIsSorted()
-                            ? header.column.getIsSorted() === "desc"
-                              ? " ↓"
-                              : " ↑"
-                            : " ↕"}
-                        </span>
-                      )}
-                    </th>
+                <thead>
+                  {table.getHeaderGroups().map((headerGroup) => (
+                    <tr key={headerGroup.id}>
+                      {headerGroup.headers.map((header) => (
+                        <th
+                          key={header.id}
+                          onClick={header.column.getCanSort() ? header.column.getToggleSortingHandler() : undefined}
+                          className={header.column.getCanSort() ? "sortable-header" : ""}
+                        >
+                          {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
+                          {header.column.getCanSort() && (
+                            <span className="sort-icon">
+                              {header.column.getIsSorted()
+                                ? header.column.getIsSorted() === "desc"
+                                  ? " ↓"
+                                  : " ↑"
+                                : " ↕"}
+                            </span>
+                          )}
+                        </th>
+                      ))}
+                    </tr>
                   ))}
-                </tr>
-              ))}
-            </thead>
-            <tbody>
-              {table.getRowModel().rows.map((row) => (
-                <tr key={row.id} className="pipeline-row">
-                  {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
+                </thead>
+                <tbody>
+                  {visibleTableRows.map((row) => (
+                    <tr key={row.id} className="pipeline-row">
+                      {row.getVisibleCells().map((cell) => (
+                        <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
+                      ))}
+                    </tr>
                   ))}
-                </tr>
-              ))}
-              </tbody>
-            </table>
+                  </tbody>
+              </table>
+              {hasMoreRows && (
+                <div style={{ display: 'flex', justifyContent: 'center', padding: '12px 0 4px' }}>
+                  <button
+                    type="button"
+                    className="tab-button"
+                    onClick={() => setVisibleRows((prev) => prev + ROWS_PER_PAGE)}
+                  >
+                    Load more ({Math.min(visibleRows + ROWS_PER_PAGE, sortedRows.length)} / {sortedRows.length})
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </>
@@ -625,37 +853,72 @@ const Queue = () => {
               </button>
             </div>
             <div className="popup-content">
-              <pre className="log-content">
-                {typeof popupContent === 'string' ? popupContent.split('\n').map((line, index) => {
-                  if (line.includes('[ERROR]')){
-                    return (
-                      <span key={index} className="error-line">
-                        {line}
-                        {index < popupContent.split('\n').length - 1 && '\n'}
-                      </span>
-                    );
-                  } else if (line.includes('[WARNING]')) {
-                    return (
-                      <span key={index} className="warning-line">
-                        {line}
-                        {index < popupContent.split('\n').length - 1 && '\n'}
-                      </span>
-                    );
-                  }
-                  else {
-                    return (
-                      <span key={index}>
-                        {line}
-                        {index < popupContent.split('\n').length - 1 && '\n'}
-                      </span>
-                    );
-                  }
-                }) : popupContent}
-              </pre>
+              {popupContent.type === 'images' ? (
+                <div>
+                  <h3>Images</h3>
+                  <div className="image-gallery">
+                    {Array.isArray(popupContent.content) && popupContent.content.length > 0 ? (
+                      popupContent.content.map((imageName, index) => (
+                        <div key={index} className="image-item">
+                          <h4>{popupContent.names[index]}</h4>
+                          <img
+                            src={baseurl+`/image?filename=${imageName}`}
+                            alt={popupContent.names[index]}
+                            width="200"
+                            height="200"
+                            onClick={() => handleSingleImageClick(imageName)}
+                          />
+                        </div>
+                      ))
+                    ) : (
+                      <p className="no-images">No image found</p>
+                    )}
+                  </div>
+                </div>
+              ) : popupContent.type === 'error' ? (
+                <pre className="log-content">{popupContent.content || 'Error loading content'}</pre>
+              ) : typeof popupContent === 'string' ? (
+                <pre className="log-content">
+                  {popupContent.split('\n').map((line, index) => {
+                    if (line.includes('[ERROR]')){
+                      return (
+                        <span key={index} className="error-line">
+                          {line}
+                          {index < popupContent.split('\n').length - 1 && '\n'}
+                        </span>
+                      );
+                    } else if (line.includes('[WARNING]')) {
+                      return (
+                        <span key={index} className="warning-line">
+                          {line}
+                          {index < popupContent.split('\n').length - 1 && '\n'}
+                        </span>
+                      );
+                    }
+                    else {
+                      return (
+                        <span key={index}>
+                          {line}
+                          {index < popupContent.split('\n').length - 1 && '\n'}
+                        </span>
+                      );
+                    }
+                  })}
+                </pre>
+              ) : (
+                <pre className="log-content">{popupContent}</pre>
+              )}
             </div>
           </div>
         </div>
       )}
+      <PasswordForm
+        open={isPasswordFormOpen}
+        onPasswordSubmit={handlePasswordSubmit}
+        onCancel={handlePasswordCancel}
+        title="Action Confirmation"
+        description="Please enter the password to continue this action."
+      />
     </div>
   );
 };

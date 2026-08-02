@@ -65,11 +65,11 @@ export const filterDataBySelections = (data, dataType, units, filters, objects) 
     filtered = filtered.filter(entry => units.includes(entry.unit));
   }
   
-  if (filters.length > 0 && (dataType === 'flat' || dataType === 'science')) {
+  if (filters.length > 0 && (dataType === 'flat' || dataType === 'single' || dataType === 'coadd' || dataType === 'diff')) {
     filtered = filtered.filter(entry => filters.includes(entry.filter));
   }
   
-  if (objects.length > 0 && dataType === 'science') {
+  if (objects.length > 0 && (dataType === 'single' || dataType === 'coadd' || dataType === 'diff')) {
     filtered = filtered.filter(entry => objects.includes(entry.object));
   }
   
@@ -78,23 +78,50 @@ export const filterDataBySelections = (data, dataType, units, filters, objects) 
 
 // Get date field based on data type
 export const getDateField = (entry, dataType) => {
-  return dataType === 'science' ? entry.date_obs : entry.run_date;
+  // Priority: use date_obs if available, otherwise use nightdate
+  if (entry.date_obs) {
+    return entry.date_obs;
+  }
+  if (entry.nightdate) {
+    return entry.nightdate;
+  }
+  return null;
 };
 
 // Format date for chart
 export const formatChartDate = (dateField, dataType) => {
   if (!dateField) return new Date().toISOString().slice(0, 10);
-  if (dataType === 'science') {
-    return new Date(dateField).toISOString();
+  // New structure uses nightdate which is a date, not datetime
+  // For single/coadd/diff, check if it's datetime or date
+  if (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') {
+    // If dateField contains time (has 'T' or space with time), return full ISO string
+    const dateStr = String(dateField);
+    if (dateStr.includes('T') || (dateStr.includes(' ') && dateStr.length > 10)) {
+      return new Date(dateField).toISOString();
+    }
   }
   return new Date(dateField).toISOString().slice(0, 10);
 };
 
-// Get parameter value and std
+// Get parameter value and std (each DB column is its own metric; do not substitute across parameters)
 export const getParameterValue = (entry, parameter) => {
-  const y = entry[parameter] || 0;
+  // New structure: if entry has median (box plot data), use it
+  if (entry.median !== null && entry.median !== undefined && !isNaN(entry.median)) {
+    // For box plot data, use median as y value
+    // Calculate std from min-max range for error bars
+    const std = entry.min !== null && entry.max !== null ? (entry.max - entry.min) / 2 : 0;
+    return { y: entry.median, std };
+  }
+  const raw = entry[parameter];
+  const y =
+    raw !== null && raw !== undefined && raw !== '' && !Number.isNaN(Number(raw))
+      ? Number(raw)
+      : NaN;
   const hasStd = ['clipmed', 'clipmax', 'clipmin'].includes(parameter);
-  const std = hasStd && entry.clipstd ? entry.clipstd : 0;
+  const std =
+    hasStd && entry.clipstd !== null && entry.clipstd !== undefined && !Number.isNaN(Number(entry.clipstd))
+      ? Number(entry.clipstd)
+      : 0;
   return { y, std };
 };
 
@@ -105,25 +132,47 @@ export const getParameterValue = (entry, parameter) => {
 // Helper function to group data by series (shared by line charts and box plots)
 const groupDataBySeries = (filteredData, dataType) => {
   const groupedData = {};
-  if (dataType === 'science') {
+  if (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') {
+    // First pass: group by unit/filter to count groups
+    const tempGrouped = {};
     filteredData.forEach(entry => {
+      const unit = entry.unit || 'Unknown';
+      const filter = entry.filter || '';
+      const key = `${unit}|${filter}`;
+      if (!tempGrouped[key]) tempGrouped[key] = [];
+      tempGrouped[key].push(entry);
+    });
+    
+    // Determine if we should show filter based on number of groups
+    const numGroups = Object.keys(tempGrouped).length;
+    const showFilter = numGroups <= 20;
+    
+    // Second pass: create final labels
+    Object.keys(tempGrouped).forEach(key => {
+      const entries = tempGrouped[key];
+      const firstEntry = entries[0];
       let label;
-      // Check each entry individually for object and unit
-      if (entry.object) {
-        if (entry.unit) {
-          label = `${entry.object} (${entry.unit}, ${entry.filter || 'Unknown'})`;
+      
+      if (showFilter) {
+        // Show unit/filter if 20 or fewer groups
+        if (firstEntry.unit) {
+          if (firstEntry.filter) {
+            label = `${firstEntry.unit} (${firstEntry.filter})`;
+          } else {
+            label = firstEntry.unit;
+          }
+        } else if (firstEntry.filter) {
+          label = firstEntry.filter;
         } else {
-          label = `${entry.object} (${entry.filter || 'Unknown'})`;
+          label = 'Unknown';
         }
-      } else if (entry.unit) {
-        label = `${entry.unit} (${entry.filter || 'Unknown'})`;
       } else {
-        label = `${entry.filter || 'Unknown'}`;
-        
+        // Show only unit if more than 20 groups
+        label = firstEntry.unit || 'Unknown';
       }
       
       if (!groupedData[label]) groupedData[label] = [];
-      groupedData[label].push(entry);
+      groupedData[label].push(...entries);
     });
   } else {
     filteredData.forEach(entry => {
@@ -160,31 +209,56 @@ export const transformChartData = (dataSource, plot, getParametersForDataType) =
   // Group data
   const groupedData = groupDataBySeries(filteredData, dataType);
 
-  // Get all available units from the data source and sort them
-  // This ensures consistent color assignment based on unit's position in sorted list of all units
-  const allUnitsSet = new Set();
-  dataSource.forEach(entry => {
-    if (entry.unit) allUnitsSet.add(entry.unit);
-  });
-  const allUnitsSorted = Array.from(allUnitsSet).sort();
-  const unitColorMap = {};
-  allUnitsSorted.forEach((unit, idx) => {
-    unitColorMap[unit] = TABLEAU_20[idx % TABLEAU_20.length];
-  });
+  // Determine color mapping based on number of groups
+  const numGroups = Object.keys(groupedData).length;
+  const useUnitFilterColors = (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') && numGroups <= 20;
 
-  // For non-science data, sort keys by unit to match Overview.js color assignment
-  const sortedKeys = dataType === 'science' 
+  let colorMap = {};
+  if (useUnitFilterColors) {
+    // Create color map based on unit/filter combinations
+    const unitFilterCombos = new Set();
+    filteredData.forEach(entry => {
+      const unit = entry.unit || 'Unknown';
+      const filter = entry.filter || '';
+      unitFilterCombos.add(`${unit}|${filter}`);
+    });
+    const sortedCombos = Array.from(unitFilterCombos).sort();
+    sortedCombos.forEach((combo, idx) => {
+      colorMap[combo] = TABLEAU_20[idx % TABLEAU_20.length];
+    });
+  } else {
+    // Use unit-based color mapping for consistency
+    const allUnitsSet = new Set();
+    dataSource.forEach(entry => {
+      if (entry.unit) allUnitsSet.add(entry.unit);
+    });
+    const allUnitsSorted = Array.from(allUnitsSet).sort();
+    allUnitsSorted.forEach((unit, idx) => {
+      colorMap[unit] = TABLEAU_20[idx % TABLEAU_20.length];
+    });
+  }
+
+  // For non-single/coadd/diff data, sort keys by unit to match Overview.js color assignment
+  const sortedKeys = (dataType === 'single' || dataType === 'coadd' || dataType === 'diff')
     ? Object.keys(groupedData) 
     : Object.keys(groupedData).sort();
 
   // Create datasets
   const datasets = sortedKeys.map((label, idx) => {
-    // Use unit-based color mapping for consistency
-    // Extract unit from entries (first entry in the group)
+    // Extract unit and filter from entries (first entry in the group)
     const entries = groupedData[label];
     const firstEntry = entries[0];
     const unit = firstEntry?.unit || null;
-    const color = unit ? (unitColorMap[unit] || TABLEAU_20[idx % TABLEAU_20.length]) : TABLEAU_20[idx % TABLEAU_20.length];
+    const filter = firstEntry?.filter || '';
+    
+    // Determine color based on mapping strategy
+    let color;
+    if (useUnitFilterColors) {
+      const combo = `${unit || 'Unknown'}|${filter}`;
+      color = colorMap[combo] || TABLEAU_20[idx % TABLEAU_20.length];
+    } else {
+      color = unit ? (colorMap[unit] || TABLEAU_20[idx % TABLEAU_20.length]) : TABLEAU_20[idx % TABLEAU_20.length];
+    }
     
     // Sort by date
     entries.sort((a, b) => {
@@ -193,20 +267,29 @@ export const transformChartData = (dataSource, plot, getParametersForDataType) =
       return dateA - dateB;
     });
 
-    const data = entries.map(entry => {
-      const { y, std } = getParameterValue(entry, parameter);
-      const dateField = getDateField(entry, dataType);
-      
-      return {
-        x: formatChartDate(dateField, dataType),
-        y,
-        yMin: y - std,
-        yMax: y + std,
-        std,
-        filter: entry.filter || '',
-        sanity: entry.sanity,
-      };
-    });
+    const data = entries
+      .map(entry => {
+        const { y, std } = getParameterValue(entry, parameter);
+        const dateField = getDateField(entry, dataType);
+        if (y === null || Number.isNaN(y)) {
+          return null;
+        }
+        return {
+          x: formatChartDate(dateField, dataType),
+          y,
+          yMin: y - std,
+          yMax: y + std,
+          std,
+          unit: entry.unit || '',
+          filter: entry.filter || '',
+          object: entry.object || '',
+          nightdate: entry.nightdate || '',
+          date_obs: entry.date_obs || '',
+          image_name: entry.image_name || entry.filename || '',
+          sanity: entry.sanity,
+        };
+      })
+      .filter(Boolean);
 
     const hasErrorBars = data.some(point => point.std > 0);
 
@@ -251,7 +334,11 @@ export const transformHistogramData = (dataSource, plot, getParametersForDataTyp
       if (entry.median !== null && entry.median !== undefined && !isNaN(entry.median)) {
         return entry.median;
       }
-      return entry[parameter];
+      const v = entry[parameter];
+      if (v !== null && v !== undefined && v !== '' && !Number.isNaN(Number(v))) {
+        return Number(v);
+      }
+      return null;
     })
     .filter(val => val !== null && val !== undefined && !isNaN(val));
 
@@ -376,20 +463,37 @@ export const transformBoxPlotData = (dataSource, plot, getParametersForDataType)
   // Group data using the same scheme as line charts
   const groupedData = groupDataBySeries(boxPlotEntries, dataType);
 
-  // Get all available units from the data source and sort them
-  // This ensures consistent color assignment based on unit's position in sorted list of all units
-  const allUnitsSet = new Set();
-  dataSource.forEach(entry => {
-    if (entry.unit) allUnitsSet.add(entry.unit);
-  });
-  const allUnitsSorted = Array.from(allUnitsSet).sort();
-  const unitColorMap = {};
-  allUnitsSorted.forEach((unit, idx) => {
-    unitColorMap[unit] = TABLEAU_20[idx % TABLEAU_20.length];
-  });
+  // Determine color mapping based on number of groups
+  const numGroups = Object.keys(groupedData).length;
+  const useUnitFilterColors = (dataType === 'single' || dataType === 'coadd' || dataType === 'diff') && numGroups <= 20;
 
-  // For non-science data, sort keys by unit to match Overview.js color assignment
-  const sortedKeys = dataType === 'science' 
+  let colorMap = {};
+  if (useUnitFilterColors) {
+    // Create color map based on unit/filter combinations
+    const unitFilterCombos = new Set();
+    boxPlotEntries.forEach(entry => {
+      const unit = entry.unit || 'Unknown';
+      const filter = entry.filter || '';
+      unitFilterCombos.add(`${unit}|${filter}`);
+    });
+    const sortedCombos = Array.from(unitFilterCombos).sort();
+    sortedCombos.forEach((combo, idx) => {
+      colorMap[combo] = TABLEAU_20[idx % TABLEAU_20.length];
+    });
+  } else {
+    // Use unit-based color mapping for consistency
+    const allUnitsSet = new Set();
+    dataSource.forEach(entry => {
+      if (entry.unit) allUnitsSet.add(entry.unit);
+    });
+    const allUnitsSorted = Array.from(allUnitsSet).sort();
+    allUnitsSorted.forEach((unit, idx) => {
+      colorMap[unit] = TABLEAU_20[idx % TABLEAU_20.length];
+    });
+  }
+
+  // For non-single/coadd/diff data, sort keys by unit to match Overview.js color assignment
+  const sortedKeys = (dataType === 'single' || dataType === 'coadd' || dataType === 'diff')
     ? Object.keys(groupedData) 
     : Object.keys(groupedData).sort();
 
@@ -397,11 +501,19 @@ export const transformBoxPlotData = (dataSource, plot, getParametersForDataType)
   const datasets = [];
   sortedKeys.forEach((label, idx) => {
     const entries = groupedData[label];
-    // Use unit-based color mapping for consistency
-    // Extract unit from entries (first entry in the group)
+    // Extract unit and filter from entries (first entry in the group)
     const firstEntry = entries[0];
     const unit = firstEntry?.unit || null;
-    const color = unit ? (unitColorMap[unit] || TABLEAU_20[idx % TABLEAU_20.length]) : TABLEAU_20[idx % TABLEAU_20.length];
+    const filter = firstEntry?.filter || '';
+    
+    // Determine color based on mapping strategy
+    let color;
+    if (useUnitFilterColors) {
+      const combo = `${unit || 'Unknown'}|${filter}`;
+      color = colorMap[combo] || TABLEAU_20[idx % TABLEAU_20.length];
+    } else {
+      color = unit ? (colorMap[unit] || TABLEAU_20[idx % TABLEAU_20.length]) : TABLEAU_20[idx % TABLEAU_20.length];
+    }
     
     // Sort by date
     entries.sort((a, b) => {
@@ -442,7 +554,13 @@ export const transformBoxPlotData = (dataSource, plot, getParametersForDataType)
         q3,
         min,
         max,
-        median
+        median,
+        unit: entry.unit || '',
+        filter: entry.filter || '',
+        object: entry.object || '',
+        nightdate: entry.nightdate || '',
+        date_obs: entry.date_obs || '',
+        image_name: entry.image_name || entry.filename || ''
       };
     }).filter(d => d !== null); // Remove null entries
 
@@ -458,7 +576,13 @@ export const transformBoxPlotData = (dataSource, plot, getParametersForDataType)
         q3: d.q3,
         min: d.min,
         max: d.max,
-        median: d.median
+        median: d.median,
+        unit: d.unit,
+        filter: d.filter,
+        object: d.object,
+        nightdate: d.nightdate,
+        date_obs: d.date_obs,
+        image_name: d.image_name
       }));
 
       // Create whiskers (min-max) dataset
@@ -472,7 +596,13 @@ export const transformBoxPlotData = (dataSource, plot, getParametersForDataType)
         q3: d.q3,
         min: d.min,
         max: d.max,
-        median: d.median
+        median: d.median,
+        unit: d.unit,
+        filter: d.filter,
+        object: d.object,
+        nightdate: d.nightdate,
+        date_obs: d.date_obs,
+        image_name: d.image_name
       }));
 
       // Box (q1-q3) - thicker, more visible, hidden from legend
@@ -498,8 +628,8 @@ export const transformBoxPlotData = (dataSource, plot, getParametersForDataType)
       datasets.push({
         label: label, // Show only the original label (not "Min-Max")
         data: whiskerData,
-        borderColor: 'transparent', // Make line transparent
-        backgroundColor: 'transparent',
+        borderColor: color, // Use color for legend (even though line is transparent)
+        backgroundColor: color, // Use color for legend
         errorBarColor: color,
         errorBarWhiskerColor: color,
         errorBarWhiskerSize: 3, // Whiskers on min-max

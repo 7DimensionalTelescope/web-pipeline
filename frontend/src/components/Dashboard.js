@@ -36,8 +36,8 @@ const Dashboard = () => {
           <div 
             className="status-bar-fill" 
             style={{ 
-              width: `${(value / max) * 100}%`,
-              backgroundColor: color 
+              '--fill-width': `${(value / max) * 100}%`,
+              '--fill-color': color 
             }}
           />
         </div>
@@ -59,7 +59,7 @@ const Dashboard = () => {
           <div
             key={index}
             className="core-block"
-            style={{ backgroundColor: getColor(usage) }}
+            style={{ '--core-color': getColor(usage) }}
             title={`Core ${index + 1}: ${usage}%`}
           />
         ))}
@@ -136,23 +136,23 @@ const Dashboard = () => {
       ) : isCollapsed ? (
         <div className="collapsed-view">
           <div className="status-item">
-            <div className="status-circle" style={{ backgroundColor: getStatusColor('cpu') }}></div>
+            <div className="status-circle" style={{ '--status-bg-color': getStatusColor('cpu') }}></div>
             <span className="status-label">CPU ({data.cpu.percent}%)</span>
           </div>
           <div className="status-item">
-            <div className="status-circle" style={{ backgroundColor: getStatusColor('gpu') }}></div>
+            <div className="status-circle" style={{ '--status-bg-color': getStatusColor('gpu') }}></div>
             <span className="status-label">GPU ({Math.max(...data.gpu.info.map(g => Math.round((g.used / g.total) * 100)))}%)</span>
           </div>
           <div className="status-item">
-            <div className="status-circle" style={{ backgroundColor: getStatusColor('storage') }}></div>
+            <div className="status-circle" style={{ '--status-bg-color': getStatusColor('storage') }}></div>
             <span className="status-label">Storage ({Math.max(...data.disk.partitions.map(d => d.percent))}%)</span>
           </div>
           <div className="status-item">
-            <div className="status-circle" style={{ backgroundColor: getStatusColor('io') }}></div>
+            <div className="status-circle" style={{ '--status-bg-color': getStatusColor('io') }}></div>
             <span className="status-label">Disk I/O ({data.io.read_speed} / {data.io.write_speed} Mbps)</span>
           </div>
           <div className="status-item">
-            <div className="status-circle" style={{ backgroundColor: getStatusColor('network') }}></div>
+            <div className="status-circle" style={{ '--status-bg-color': getStatusColor('network') }}></div>
             <span className="status-label">Network ({Math.round(data.network.download_speed/100) / 10} / {Math.round(data.network.upload_speed/100) / 10} Gbps)</span>
           </div>
         </div>
