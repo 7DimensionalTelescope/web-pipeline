@@ -29,6 +29,14 @@ import PasswordForm from './PasswordForm';
 
 const ROWS_PER_PAGE = 100;
 
+// Statuses that start unticked. Both are terminal and neither represents work
+// the pipeline still intends to do: "stashed" was set aside deliberately and
+// "rejected" never ran. Between them they account for 7,622 of the live 162k
+// rows, so leaving them out by default keeps the first view about work that is
+// actually pending or has just finished. Both remain one click away, and their
+// full counts still show next to the checkbox.
+const STATUSES_OFF_BY_DEFAULT = new Set(['rejected', 'stashed']);
+
 const normalizeStatusKey = (s) => (s == null || s === "" ? "unknown" : String(s)).toLowerCase();
 
 /* --- stable row identity ------------------------------------------------- */
@@ -338,7 +346,7 @@ const Queue = () => {
       const nextStatus = { ...prev.status };
       statusOptionsInData.forEach((s) => {
         if (nextStatus[s] === undefined) {
-          nextStatus[s] = true;
+          nextStatus[s] = !STATUSES_OFF_BY_DEFAULT.has(s);
           changed = true;
         }
       });
