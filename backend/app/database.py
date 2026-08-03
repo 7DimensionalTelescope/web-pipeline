@@ -37,6 +37,120 @@ def get_database_handler() -> DatabaseHandler:
     return _handler
 
 
+# ---------------------------------------------------------------------------
+# v2 QA aggregation, pushed into Postgres
+# ---------------------------------------------------------------------------
+# For a range wider than GROUP_LIMIT days the API only ever returns one box per
+# (nightdate, unit, filter). The pipeline's generic
+# ``read_data_by_params_with_date_range`` cannot express that, so the old path
+# selected every matching row and collapsed it in Python with numpy: a
+# 7-month range pulled 214,689 rows across the wire to produce 2,649 boxes.
+#
+# PERCENTILE_CONT interpolates exactly like ``np.percentile``/``np.median``, so
+# the numbers are identical to the Python implementation - only the transport
+# and the memory go away.
+
+# Only these may be interpolated into the SELECT list. The value also passes
+# through psycopg's identifier quoting, but an explicit allow-list means an
+# unknown parameter is a clean 400 instead of a database error, and it keeps
+# the query planner-friendly column set visible in one place.
+# Sourced from information_schema for pipeline.image_qa.
+QA_NUMERIC_COLUMNS = frozenset({
+    "altitude", "azimuth", "ra", "dec",
+    "clipmed", "clipstd", "clipmin", "clipmax",
+    "sigmean", "edgevar", "uniform", "nhotpix", "ntotpix",
+    "seeingsd", "seeing", "seeingmn", "peeing",
+    "pa_quad", "pa_align", "rotang",
+    "isep_q2", "isep_p95", "i_recall",
+    "rsep_rms", "rsep_q2", "rsep_p95",
+    "bin0fwhm", "bin1fwhm", "bin2fwhm",
+    "bin0mad", "bin1mad", "bin2mad",
+    "unmatch", "awincrmn", "ellipmn",
+    "zp_5", "ezp_5", "zp_auto", "ezp_auto",
+    "ul5_5", "stdnumb", "skyval", "skysig",
+    "exptime", "shftscr",
+})
+
+
+def is_groupable_qa_param(param: str) -> bool:
+    """True when ``param`` is a numeric image_qa column we can aggregate."""
+    return param in QA_NUMERIC_COLUMNS
+
+
+def get_image_qa_grouped(
+    param: str,
+    image_type: str = "single",
+    date_min: Optional[str] = None,
+    date_max: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Per-(nightdate, unit, filter) box statistics for one QA parameter.
+
+    Returns the same dict shape as ``utils.group_image_qa_with_stats``:
+    ``{min, q1, median, q3, max, nightdate, unit, filter}``.
+    """
+    if not is_groupable_qa_param(param):
+        raise ValueError(f"Unknown QA parameter: {param!r}")
+
+    from psycopg import sql  # local import: only this path needs it
+
+    handler = get_database_handler().image_qa
+
+    where = [
+        sql.SQL("image_type = %(image_type)s"),
+        sql.SQL("{col} IS NOT NULL").format(col=sql.Identifier(param)),
+        # Identical bounds to read_data_by_params_with_date_range, so switching
+        # to this path cannot silently change which frames are included.
+        sql.SQL("date_obs BETWEEN %(date_min)s::timestamp AND %(date_max)s::timestamp"),
+    ]
+    params: Dict[str, Any] = {
+        "image_type": image_type,
+        "date_min": date_min or "1900-01-01",
+        "date_max": date_max or "2100-01-01",
+    }
+
+    # The non-grouped path drops non-100s darks after the fetch; do the same
+    # here, before aggregating, or the boxes would mix exposure times.
+    if image_type == "dark":
+        where.append(sql.SQL("exptime = 100"))
+
+    query = sql.SQL(
+        """
+        SELECT nightdate, unit, filter,
+               MIN({col}) AS min,
+               PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY {col}) AS q1,
+               PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY {col}) AS median,
+               PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY {col}) AS q3,
+               MAX({col}) AS max
+        FROM image_qa
+        WHERE {where}
+        GROUP BY nightdate, unit, filter
+        ORDER BY nightdate ASC NULLS FIRST, unit ASC, filter ASC
+        """
+    ).format(col=sql.Identifier(param), where=sql.SQL(" AND ").join(where))
+
+    with handler.get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, params)
+            rows = cur.fetchall()
+
+    def _num(value):
+        return float(value) if value is not None else None
+
+    return [
+        {
+            "min": _num(row[3]),
+            "q1": _num(row[4]),
+            "median": _num(row[5]),
+            "q3": _num(row[6]),
+            "max": _num(row[7]),
+            "nightdate": row[0],
+            "unit": row[1],
+            "filter": row[2],
+        }
+        for row in rows
+    ]
+
+
 class DatabaseV1Handler:
     """Database connection wrapper for the web pipeline backend"""
 

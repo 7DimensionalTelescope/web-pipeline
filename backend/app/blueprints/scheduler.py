@@ -254,9 +254,20 @@ def _aggregate_counts(cur, where, params):
     return total, by_status, by_input_type, by_config_type
 
 
-_all_counts_cache = {"at": 0.0, "value": None}
+# Keyed by database path, not a single global slot. Production only ever has
+# one scheduler.db so an unkeyed cache looked harmless, but it meant the counts
+# were attributed to whichever database happened to populate it first - which
+# is wrong the moment there is more than one (tests, a copied database, a
+# future second instance) and is silently wrong rather than loudly so.
+_all_counts_cache = {}  # db_path -> {"at": float, "value": dict}
 _all_counts_lock = threading.Lock()
 ALL_COUNTS_TTL = 10.0
+
+
+def clear_counts_cache():
+    """Drop memoised whole-table counts (used by tests between databases)."""
+    with _all_counts_lock:
+        _all_counts_cache.clear()
 
 
 def _unfiltered_counts(cur):
@@ -268,10 +279,11 @@ def _unfiltered_counts(cur):
     full scan and the totals move slowly.
     """
     now = time.monotonic()
+    db_path = SCHEDULER_DB_PATH
     with _all_counts_lock:
-        cached = _all_counts_cache["value"]
-        if cached is not None and now - _all_counts_cache["at"] < ALL_COUNTS_TTL:
-            return cached
+        entry = _all_counts_cache.get(db_path)
+        if entry is not None and now - entry["at"] < ALL_COUNTS_TTL:
+            return entry["value"]
 
     cur.execute(
         'SELECT status, input_type, config_type, COUNT(*) AS n '
@@ -293,8 +305,7 @@ def _unfiltered_counts(cur):
         'config_type': by_config_type,
     }
     with _all_counts_lock:
-        _all_counts_cache["at"] = now
-        _all_counts_cache["value"] = value
+        _all_counts_cache[db_path] = {"at": now, "value": value}
     return value
 
 

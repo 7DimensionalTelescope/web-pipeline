@@ -129,6 +129,21 @@ def auth_client(app):
 
 
 @pytest.fixture(autouse=True)
+def _reset_plot_cache():
+    """/api/plot memoises serialised bodies process-wide. Two tests that request
+    the same URL with different stub databases would otherwise see the first
+    one's answer."""
+    try:
+        from app.blueprints.qa import clear_plot_cache
+    except Exception:
+        yield
+        return
+    clear_plot_cache()
+    yield
+    clear_plot_cache()
+
+
+@pytest.fixture(autouse=True)
 def _reset_password_throttle():
     """The throttle is process-global, so leaving hits behind would make later
     tests fail depending on collection order."""

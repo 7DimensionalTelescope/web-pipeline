@@ -119,18 +119,24 @@ def test_plot_returns_an_empty_list_never_null_when_there_is_no_data(client, fak
     assert resp.get_json() == []
 
 
-def test_plot_groups_into_box_stats_for_wide_date_ranges(client, patch_get_db):
-    """Ranges wider than GROUP_LIMIT days come back as min/q1/median/q3/max."""
-    rows = [
-        {"nightdate": "2025-01-01", "unit": "7DT01", "filter": "m650", "seeing": v}
-        for v in (1.0, 2.0, 3.0, 4.0, 5.0)
-    ]
+def test_plot_groups_into_box_stats_for_wide_date_ranges(client, monkeypatch):
+    """Ranges wider than GROUP_LIMIT days come back as min/q1/median/q3/max.
 
-    class DB:
-        def get_image_qa(self, param=None, **kwargs):
-            return rows
+    The aggregation itself now runs in Postgres (PERCENTILE_CONT), because
+    collapsing it in Python meant fetching every raw row first - 214,689 of them
+    for a 7-month range that returns 2,649 boxes. This asserts the endpoint
+    delegates to that query and passes the range through untouched.
+    """
+    calls = []
 
-    patch_get_db(DB())
+    def fake_grouped(param, image_type=None, date_min=None, date_max=None):
+        calls.append((param, image_type, date_min, date_max))
+        return [{
+            "nightdate": "2025-01-01", "unit": "7DT01", "filter": "m650",
+            "min": 1.0, "q1": 2.0, "median": 3.0, "q3": 4.0, "max": 5.0,
+        }]
+
+    monkeypatch.setattr("app.blueprints.common.get_image_qa_grouped", fake_grouped)
 
     resp = client.get(
         "/api/plot?param=seeing&dateMin=2025-01-01&dateMax=2025-03-01"
@@ -140,6 +146,46 @@ def test_plot_groups_into_box_stats_for_wide_date_ranges(client, patch_get_db):
     assert payload["min"] == 1.0
     assert payload["median"] == 3.0
     assert payload["max"] == 5.0
+    assert calls == [("seeing", "single", "2025-01-01", "2025-03-01")]
+
+
+def test_plot_still_groups_in_python_for_non_aggregatable_params(client, patch_get_db):
+    """A parameter that is not a numeric image_qa column cannot be aggregated in
+    SQL, so it must fall back to the Python grouping rather than dumping every
+    raw row over a multi-month range."""
+    rows = [
+        {"nightdate": "2025-01-01", "unit": "7DT01", "filter": "m650", "made_up": v}
+        for v in (1.0, 2.0, 3.0, 4.0, 5.0)
+    ]
+
+    class DB:
+        def get_image_qa(self, param=None, **kwargs):
+            return rows
+
+    patch_get_db(DB())
+
+    resp = client.get("/api/plot?param=made_up&dateMin=2025-01-01&dateMax=2025-03-01")
+    assert resp.status_code == 200
+    (payload,) = resp.get_json()
+    assert (payload["min"], payload["median"], payload["max"]) == (1.0, 3.0, 5.0)
+
+
+def test_plot_dark_grouping_passes_the_image_type_through(client, monkeypatch):
+    """The 100s-only dark filter has to happen before aggregation, which means
+    the SQL path needs to know the image type."""
+    seen = {}
+
+    def fake_grouped(param, image_type=None, **kwargs):
+        seen["image_type"] = image_type
+        return []
+
+    monkeypatch.setattr("app.blueprints.common.get_image_qa_grouped", fake_grouped)
+
+    resp = client.get(
+        "/api/plot?param=clipstd&type=dark&dateMin=2025-01-01&dateMax=2025-03-01"
+    )
+    assert resp.status_code == 200
+    assert seen["image_type"] == "dark"
 
 
 def test_plot_does_not_group_for_narrow_date_ranges(client, patch_get_db):

@@ -1,17 +1,142 @@
 """Quality-assurance endpoints: the plot series and the QA reference configs."""
 
+import hashlib
 import json
 import os
-from datetime import datetime
+import threading
+import time
+from collections import OrderedDict
+from datetime import date, datetime
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 
-from ..database import DatabaseV1Handler
+from ..database import DatabaseV1Handler, is_groupable_qa_param
 from ..utils import group_image_qa_with_stats
 from . import common
 from .common import GROUP_LIMIT
 
 bp = Blueprint('qa', __name__)
+
+
+# ---------------------------------------------------------------------------
+# /api/plot response cache
+# ---------------------------------------------------------------------------
+# A QA series is derived from frames that were observed and reduced hours ago;
+# for any date range that already ended it can never change. Re-running a
+# 200,000-row scan because the operator switched tabs and came back is pure
+# waste, and the endpoint is `no-store` so the browser could not help either.
+#
+# The serialised body is cached rather than the row dicts: a hit then skips the
+# database, the grouping and json.dumps, and only pays for gzip.
+#
+# Entries are bounded by total bytes, not count, because payload sizes here
+# span three orders of magnitude (320 B to 2.5 MB). Each uWSGI worker keeps its
+# own cache; with 5 workers the ceiling below is ~160 MB worst case, which in
+# practice is far lower since the workers see overlapping queries.
+PLOT_CACHE_MAX_BYTES = 32 * 1024 * 1024
+# A range that ends today can still gain frames as the night is reduced.
+PLOT_CACHE_TTL_LIVE = 60.0
+# A range that ended before today is settled; an hour is just a memory bound.
+PLOT_CACHE_TTL_SETTLED = 3600.0
+
+_plot_cache = OrderedDict()  # key -> (expires_at, etag, body: bytes)
+_plot_cache_bytes = 0
+_plot_cache_lock = threading.Lock()
+
+
+def clear_plot_cache():
+    """Drop every cached body. Tests call this between cases; without it a
+    request served from a previous test's stub database would leak forward."""
+    global _plot_cache_bytes
+    with _plot_cache_lock:
+        _plot_cache.clear()
+        _plot_cache_bytes = 0
+
+
+def _cache_ttl_for(date_max):
+    """Settled ranges may be held far longer than ones still being written to."""
+    if not date_max:
+        return PLOT_CACHE_TTL_LIVE
+    try:
+        if datetime.strptime(date_max, '%Y-%m-%d').date() < date.today():
+            return PLOT_CACHE_TTL_SETTLED
+    except ValueError:
+        pass
+    return PLOT_CACHE_TTL_LIVE
+
+
+def _plot_cache_get(key):
+    global _plot_cache_bytes
+    with _plot_cache_lock:
+        entry = _plot_cache.get(key)
+        if entry is None:
+            return None
+        expires_at, etag, body = entry
+        if expires_at < time.monotonic():
+            del _plot_cache[key]
+            _plot_cache_bytes -= len(body)
+            return None
+        _plot_cache.move_to_end(key)  # LRU
+        return etag, body
+
+
+def _plot_cache_put(key, etag, body, ttl):
+    global _plot_cache_bytes
+    if len(body) > PLOT_CACHE_MAX_BYTES:
+        return
+    with _plot_cache_lock:
+        old = _plot_cache.pop(key, None)
+        if old is not None:
+            _plot_cache_bytes -= len(old[2])
+        _plot_cache[key] = (time.monotonic() + ttl, etag, body)
+        _plot_cache_bytes += len(body)
+        while _plot_cache_bytes > PLOT_CACHE_MAX_BYTES and len(_plot_cache) > 1:
+            _, evicted = _plot_cache.popitem(last=False)
+            _plot_cache_bytes -= len(evicted[2])
+
+
+def _should_group(date_min, date_max):
+    """True when the range is wide enough that the API returns boxes, not points.
+
+    Unparseable dates fall through to False, matching the original behaviour of
+    returning ungrouped rows rather than erroring.
+    """
+    if not (date_min and date_max):
+        return False
+    try:
+        span = datetime.strptime(date_max, '%Y-%m-%d') - datetime.strptime(date_min, '%Y-%m-%d')
+    except ValueError:
+        return False
+    return span.days > GROUP_LIMIT
+
+
+def _serialise(payload):
+    """Serialise exactly as ``jsonify`` would.
+
+    This must go through Flask's own JSON provider, not a plain ``json.dumps``.
+    Flask renders ``datetime``/``date`` as RFC 2822 ("Thu, 25 Dec 2025 03:46:26
+    GMT"), and the QA rows carry raw ``date_obs``/``nightdate`` objects. Writing
+    ISO-8601 instead would parse in the browser but change meaning: an RFC 2822
+    string is explicitly GMT, whereas a bare ISO timestamp with no offset is
+    read by ``new Date()`` as *local* time, shifting every point on the chart by
+    the viewer's UTC offset.
+    """
+    return current_app.json.dumps(payload, separators=(',', ':')).encode('utf-8')
+
+
+def _qa_response(body, etag, ttl):
+    """Serve ``body``, or a bodiless 304 when the client already has this ETag."""
+    if request.if_none_match and etag in request.if_none_match:
+        response = Response(status=304)
+    else:
+        response = Response(body, mimetype='application/json')
+    response.set_etag(etag)
+    # Explicitly set here so the blueprint's blanket API `no-store` steps aside
+    # (see SELF_CACHED_API_PATHS). `private` because a QA series is only ever
+    # served to authenticated operators; must-revalidate keeps the ETag in play
+    # once the entry goes stale.
+    response.headers['Cache-Control'] = f'private, max-age={int(ttl)}, must-revalidate'
+    return response
 
 
 @bp.route('/api/plot', methods=['GET'])
@@ -30,6 +155,14 @@ def get_plot():
     if not param:
         return jsonify({'error': 'Empty "param" query parameter'}), 400
 
+    # Serving a hit skips the scan, the grouping and the serialisation.
+    cache_key = (version or 'v2', image_type or '', ','.join(param), date_min or '', date_max or '')
+    ttl = _cache_ttl_for(date_max)
+    cached = _plot_cache_get(cache_key)
+    if cached is not None:
+        etag, body = cached
+        return _qa_response(body, etag, ttl)
+
     try:
         # For science type with v1.0 version, use v1.0 science frame data
         if version == 'v1':
@@ -41,25 +174,37 @@ def get_plot():
             )
         else:
             # Use regular QA data (v2 pipeline)
-            qa_data = common.get_db().get_image_qa(param, image_type=image_type, date_min=date_min, date_max=date_max)
+            if _should_group(date_min, date_max) and is_groupable_qa_param(param[0]):
+                # Aggregate in Postgres. The Python path below would have to
+                # fetch every matching row to collapse it to the same boxes -
+                # 214,689 rows for a 7-month range that returns 2,649 of them.
+                qa_data = common.get_image_qa_grouped(
+                    param[0],
+                    image_type=image_type or 'single',
+                    date_min=date_min,
+                    date_max=date_max,
+                )
+            else:
+                qa_data = common.get_db().get_image_qa(
+                    param, image_type=image_type, date_min=date_min, date_max=date_max
+                )
 
-            if image_type == "dark":
-                qa_data = [item for item in qa_data if item["exptime"] == 100]
+                if image_type == "dark":
+                    qa_data = [item for item in qa_data if item["exptime"] == 100]
 
-            if date_min and date_max:
-                try:
-                    min_date = datetime.strptime(date_min, '%Y-%m-%d')
-                    max_date = datetime.strptime(date_max, '%Y-%m-%d')
-                    days_diff = (max_date - min_date).days
-                    if days_diff > GROUP_LIMIT:
-                        qa_data = group_image_qa_with_stats(qa_data, param[0])
-                except ValueError:
-                    pass
+                # Reachable only when the parameter is not aggregatable in SQL;
+                # kept so such a plot still gets grouped rather than dumping
+                # every raw row over a multi-month range.
+                if _should_group(date_min, date_max):
+                    qa_data = group_image_qa_with_stats(qa_data, param[0])
 
         # An empty result is a valid answer ("this date has no data"), not an
         # error. Returning 404 made the client discard the response and keep
         # rendering whatever was previously loaded.
-        return jsonify(qa_data or [])
+        body = _serialise(qa_data or [])
+        etag = hashlib.blake2b(body, digest_size=16).hexdigest()
+        _plot_cache_put(cache_key, etag, body, ttl)
+        return _qa_response(body, etag, ttl)
 
     except Exception as e:
         current_app.logger.exception("get_plot")
