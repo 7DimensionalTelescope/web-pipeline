@@ -37,7 +37,75 @@ const ROWS_PER_PAGE = 100;
 // full counts still show next to the checkbox.
 const STATUSES_OFF_BY_DEFAULT = new Set(['rejected', 'stashed']);
 
+// Every filter group keys its state by the lower-cased value, because the table
+// stores them capitalised ("Processing", "User-input") and the server matches
+// case-insensitively. One helper for all three groups, so a key can never be
+// spelled one way in state and another in the checkbox that writes it.
 const normalizeStatusKey = (s) => (s == null || s === "" ? "unknown" : String(s)).toLowerCase();
+
+/**
+ * Turn a server count map into the checkbox list for one filter group.
+ *
+ * The options MUST come from the data. Run and Group used to be hardcoded -
+ * `['daily','too','reprocess','user-input']` and `['preprocess','science']` -
+ * alongside a matching hardcoded initial state. No `preprocess` config_type
+ * exists in the database, so it rendered as a ticked box for something real,
+ * and unticking the only genuine option ("science") sent
+ * `config_type=preprocess`, which matches zero rows: the queue went blank with
+ * no way to tell why.
+ */
+function optionsFromCounts(counts) {
+  const labels = new Map(); // normalised key -> label as the API spells it
+  const totals = new Map();
+  Object.entries(counts || {}).forEach(([raw, n]) => {
+    const key = normalizeStatusKey(raw);
+    if (!labels.has(key)) labels.set(key, raw || 'Unknown');
+    totals.set(key, (totals.get(key) || 0) + n);
+  });
+  const keys = Array.from(labels.keys()).sort((a, b) =>
+    labels.get(a).localeCompare(labels.get(b))
+  );
+  return { keys, labels, totals };
+}
+
+/**
+ * Keep the previous array when its contents have not changed.
+ *
+ * The option lists are rebuilt from `serverStats`, and every poll replaces that
+ * object - so the arrays get a fresh identity every 20 s even though the set of
+ * statuses never moves. They feed `queryParams`, which feeds the fetch
+ * callback, which feeds the effect that fetches: a new identity there is an
+ * infinite request loop, not just a wasted render.
+ */
+function useStableList(list) {
+  const ref = React.useRef(list);
+  const prev = ref.current;
+  const same =
+    prev.length === list.length && prev.every((value, i) => value === list[i]);
+  if (!same) ref.current = list;
+  return ref.current;
+}
+
+/**
+ * Which values of one group to send to the server.
+ *
+ * `options` is the full list of choices, not `Object.keys(state)`: state only
+ * holds the boxes that have been seeded or clicked, so comparing against it
+ * treated "all the ones I have touched" as "all of them" and silently dropped
+ * the filter.
+ *
+ *   null  -> every box ticked, so send no constraint at all (the cheap query)
+ *   []    -> no box ticked, so match nothing
+ *   [...] -> that subset
+ */
+function selectedOf(state, options) {
+  if (!options || options.length === 0) return null;
+  // `!== false` matches how the checkboxes render, so an option that has not
+  // been seeded yet counts as ticked in both places.
+  const on = options.filter((key) => (state || {})[key] !== false);
+  if (on.length === options.length) return null;
+  return on;
+}
 
 /* --- stable row identity ------------------------------------------------- */
 
@@ -272,12 +340,11 @@ const Queue = () => {
   // it (React 19 keeps the previous list on screen until the new one is ready).
   const deferredConfigFilter = useDeferredValue(configNameFilter);
 
-  // Filter states (status keys are merged from queue data when it loads)
-  const [filters, setFilters] = useState({
-    run: { daily: true, too: true, "user-input": true, reprocess: true },
-    group: { preprocess: true, science: true },
-    status: {},
-  });
+  // Filter state. All three groups start empty and are seeded from the server's
+  // whole-table counts once they arrive; an unseeded option reads as ticked.
+  // Hardcoding the keys here is what produced the "no list" bug - see
+  // optionsFromCounts.
+  const [filters, setFilters] = useState({ run: {}, group: {}, status: {} });
 
   /**
    * Everything the summary box and the filter panel need, in a single pass.
@@ -326,6 +393,11 @@ const Queue = () => {
       return byRank !== 0 ? byRank : a.localeCompare(b);
     });
 
+    // Run and Group checkboxes come from the same aggregates, so the panel can
+    // only ever offer values that exist.
+    const run = optionsFromCounts(Object.fromEntries(byRun));
+    const group = optionsFromCounts(Object.fromEntries(byGroup));
+
     return {
       total: serverStats?.total ?? queueData.length,
       loaded: queueData.length,
@@ -335,46 +407,55 @@ const Queue = () => {
       byGroup: Array.from(byGroup.entries()),
       countsByStatusKey,
       statusOptions,
+      runOptions: run.keys,
+      runLabels: run.labels,
+      groupOptions: group.keys,
+      groupLabels: group.labels,
     };
   }, [queueData, serverStats]);
 
-  const statusOptionsInData = queueStats.statusOptions;
+  const statusOptionsInData = useStableList(queueStats.statusOptions);
+  const runOptions = useStableList(queueStats.runOptions);
+  const groupOptions = useStableList(queueStats.groupOptions);
 
+  // Seed every group from the options the server reported. Only statuses have a
+  // non-default: everything else starts ticked.
   useEffect(() => {
     setFilters((prev) => {
       let changed = false;
-      const nextStatus = { ...prev.status };
-      statusOptionsInData.forEach((s) => {
-        if (nextStatus[s] === undefined) {
-          nextStatus[s] = !STATUSES_OFF_BY_DEFAULT.has(s);
-          changed = true;
-        }
-      });
-      if (!changed) return prev;
-      return { ...prev, status: nextStatus };
+      const next = { ...prev };
+      const seed = (name, options, isOn) => {
+        const group = { ...prev[name] };
+        options.forEach((key) => {
+          if (group[key] === undefined) {
+            group[key] = isOn(key);
+            changed = true;
+          }
+        });
+        next[name] = group;
+      };
+      seed('status', statusOptionsInData, (k) => !STATUSES_OFF_BY_DEFAULT.has(k));
+      seed('run', runOptions, () => true);
+      seed('group', groupOptions, () => true);
+      return changed ? next : prev;
     });
-  }, [statusOptionsInData]);
-
-  // Which filter values to send to the server. An all-ticked group means "no
-  // constraint" and is omitted, which keeps the common case a cheap query.
-  const selectedOf = (group) => {
-    const keys = Object.keys(group || {});
-    const on = keys.filter((k) => group[k]);
-    return on.length === 0 || on.length === keys.length ? null : on;
-  };
+  }, [statusOptionsInData, runOptions, groupOptions]);
 
   const queryParams = useMemo(() => {
     const p = { limit: ROWS_PER_PAGE, offset: page * ROWS_PER_PAGE, order: 'active' };
-    const st = selectedOf(filters.status);
+    // `null` means "every box ticked" and is left off the query entirely. An
+    // empty array is sent as an empty value, which the server reads as "match
+    // nothing" - unticking everything must show nothing, not everything.
+    const st = selectedOf(filters.status, statusOptionsInData);
     if (st) p.status = st.join(',');
-    const run = selectedOf(filters.run);
+    const run = selectedOf(filters.run, runOptions);
     if (run) p.input_type = run.join(',');
-    const grp = selectedOf(filters.group);
+    const grp = selectedOf(filters.group, groupOptions);
     if (grp) p.config_type = grp.join(',');
     const q = deferredConfigFilter.trim();
     if (q) p.search = q;
     return p;
-  }, [filters, page, deferredConfigFilter]);
+  }, [filters, page, deferredConfigFilter, statusOptionsInData, runOptions, groupOptions]);
 
   // Fetch one page of the queue.
   //
@@ -383,12 +464,21 @@ const Queue = () => {
   // every status is reachable: a client-side filter could only ever narrow
   // whatever window had been downloaded, which left Failed, Stashed, Completed
   // and Rejected showing zero rows against a non-zero count.
+  //
+  // Replies are applied in issue order, never arrival order. A poll, a filter
+  // change and a page change can all be in flight at once; without this a slow
+  // reply for a query nobody is looking at any more overwrites the rows for the
+  // one they are.
+  const requestSeqRef = React.useRef(0);
+
   const fetchQueueData = useCallback(async (showSpinner = false) => {
     if (showSpinner) setShowLoading(true);
+    const seq = (requestSeqRef.current += 1);
     try {
       const response = await axios.get(baseurl + '/scheduler', {
         params: queryParams,
       });
+      if (seq !== requestSeqRef.current) return; // superseded while in flight
       const payload = response.data;
       // Tolerate the pre-pagination shape (a bare array) so a stale backend
       // degrades to "no totals" instead of a blank page.
@@ -416,6 +506,7 @@ const Queue = () => {
       );
       setError(null);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       console.error("Error fetching queue data:", err);
       setError("Failed to load queue data");
     } finally {
@@ -427,8 +518,18 @@ const Queue = () => {
   const pollQueue = useCallback(() => fetchQueueData(false), [fetchQueueData]);
   usePolling(pollQueue, REFRESH_INTERVALS.scheduler, { immediate: false });
 
+  // Refetch whenever the query changes (a filter, the search, the page), but
+  // show the full-panel spinner only on the very first load.
+  //
+  // This effect re-runs on every query change, and it used to pass `true` every
+  // time. The spinner replaces the entire view - filter panel included - so
+  // each click on a checkbox tore the queue and the checkboxes off the screen
+  // until the request came back. Ticking four statuses in a row meant four
+  // blank flashes, and on a slow query it just looked like the list was gone.
+  const hasLoadedOnceRef = React.useRef(false);
   useEffect(() => {
-    fetchQueueData(true); // first load shows the spinner
+    fetchQueueData(!hasLoadedOnceRef.current);
+    hasLoadedOnceRef.current = true;
   }, [fetchQueueData]);
 
   const closePopup = useCallback(() => setPopupContent(null), []);
@@ -825,16 +926,25 @@ const Queue = () => {
       ...prev,
       [category]: {
         ...prev[category],
-        [value]: !prev[category][value]
+        // `!== false`, not `!value`: an option that has not been seeded yet
+        // renders as ticked, so the first click on it must untick it. `!value`
+        // turned undefined into true and the box appeared to ignore the click.
+        [value]: prev[category][value] === false
       }
     }));
+    // Reset here rather than in an effect on `filters`. An effect runs *after*
+    // the render that already rebuilt queryParams with the old page, so the
+    // component fired a request for (new filter, old offset) and then a second
+    // one for (new filter, offset 0). Whichever landed last won, and the first
+    // was frequently an empty page past the end of the new result set.
+    setPage(0);
   }, []);
 
-  // Changing a filter or the search must return to page 1: staying on page 40
-  // of a result set that now has 3 pages would just show an empty table.
+  // The search box is deferred, so its committed value arrives a render later
+  // and cannot be reset alongside the keystroke.
   useEffect(() => {
     setPage(0);
-  }, [filters, deferredConfigFilter]);
+  }, [deferredConfigFilter]);
 
   const tableRows = table.getRowModel().rows;
   const matchingRows = serverStats?.matching ?? pageRows.length;
@@ -924,22 +1034,23 @@ const Queue = () => {
             <div className="filter-group">
               <div className="filter-group-title">Run</div>
               <div className="filter-options">
-                {['daily', 'too', 'reprocess', 'user-input'].map(run => (
-                  <label
-                    key={run}
-                    className="filter-label"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={filters.run[run] || false}
-                      onChange={() => handleFilterChange('run', run)}
-                      className="filter-checkbox"
-                    />
-                    <span className="filter-label-text">
-                      {run === 'too' ? 'ToO' : run === 'reprocess' ? 'Reprocess' : run === 'user-input' ? 'User-input' : run.charAt(0).toUpperCase() + run.slice(1)}
-                    </span>
-                  </label>
-                ))}
+                {runOptions.length === 0 ? (
+                  <span className="summary-no-data">No runs in queue</span>
+                ) : (
+                  runOptions.map(run => (
+                    <label key={run} className="filter-label">
+                      <input
+                        type="checkbox"
+                        checked={filters.run[run] !== false}
+                        onChange={() => handleFilterChange('run', run)}
+                        className="filter-checkbox"
+                      />
+                      <span className="filter-label-text">
+                        {queueStats.runLabels.get(run) || run}
+                      </span>
+                    </label>
+                  ))
+                )}
               </div>
             </div>
 
@@ -947,22 +1058,23 @@ const Queue = () => {
             <div className="filter-group">
               <div className="filter-group-title">Group</div>
               <div className="filter-options">
-                {['preprocess', 'science'].map(group => (
-                  <label
-                    key={group}
-                    className="filter-label"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={filters.group[group] || false}
-                      onChange={() => handleFilterChange('group', group)}
-                      className="filter-checkbox"
-                    />
-                    <span className="filter-label-text">
-                      {group.charAt(0).toUpperCase() + group.slice(1)}
-                    </span>
-                  </label>
-                ))}
+                {groupOptions.length === 0 ? (
+                  <span className="summary-no-data">No groups in queue</span>
+                ) : (
+                  groupOptions.map(group => (
+                    <label key={group} className="filter-label">
+                      <input
+                        type="checkbox"
+                        checked={filters.group[group] !== false}
+                        onChange={() => handleFilterChange('group', group)}
+                        className="filter-checkbox"
+                      />
+                      <span className="filter-label-text">
+                        {queueStats.groupLabels.get(group) || group}
+                      </span>
+                    </label>
+                  ))
+                )}
               </div>
             </div>
 

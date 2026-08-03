@@ -156,15 +156,32 @@ def _parse_list(raw, name):
     express them: selecting Failed *and* Stashed was impossible, and any status
     the client did not ask for was simply unreachable. Accepts both
     ``?status=a&status=b`` and ``?status=a,b``.
+
+    An absent parameter returns ``None`` ("no constraint"); a parameter that is
+    present but empty returns ``[]`` ("match nothing"). The distinction matters
+    because the UI groups are checkboxes: unticking every box asks to see no
+    rows, which is not the same as not filtering at all. Collapsing the two
+    made an empty selection show the entire table - the exact opposite.
     """
+    chunks = request.args.getlist(name) if raw is None else [raw]
+    if not chunks:
+        return None
     values = []
-    for chunk in request.args.getlist(name) if raw is None else [raw]:
+    for chunk in chunks:
         values.extend(v.strip() for v in str(chunk).split(',') if v.strip())
     if len(values) > MAX_FILTER_VALUES:
         raise _BadRequest(
             f"too many '{name}' values ({len(values)}); maximum {MAX_FILTER_VALUES}"
         )
     return values
+
+
+def _in_clause(column, values):
+    """SQL for ``column IN values``, handling the empty selection."""
+    if not values:
+        return ' AND 1 = 0', []  # present but empty: match nothing
+    placeholders = ','.join('?' * len(values))
+    return f' AND LOWER({column}) IN ({placeholders})', [v.lower() for v in values]
 
 
 def _build_filters():
@@ -175,21 +192,24 @@ def _build_filters():
     # Matched case-insensitively: the UI normalises status keys to lower case
     # while the table stores them capitalised ("Processing").
     statuses = _parse_list(None, 'status')
-    if statuses:
-        where += ' AND LOWER(status) IN (%s)' % ','.join('?' * len(statuses))
-        params.extend(s.lower() for s in statuses)
+    if statuses is not None:
+        sql, args = _in_clause('status', statuses)
+        where += sql
+        params.extend(args)
 
     config_types = _parse_list(None, 'config_type')
-    if config_types:
-        where += ' AND LOWER(config_type) IN (%s)' % ','.join('?' * len(config_types))
-        params.extend(s.lower() for s in config_types)
+    if config_types is not None:
+        sql, args = _in_clause('config_type', config_types)
+        where += sql
+        params.extend(args)
 
     # The "Run" checkbox group. This was not filterable server-side at all, so
     # the client could only narrow it within whatever page it happened to hold.
     input_types = _parse_list(None, 'input_type')
-    if input_types:
-        where += ' AND LOWER(input_type) IN (%s)' % ','.join('?' * len(input_types))
-        params.extend(s.lower() for s in input_types)
+    if input_types is not None:
+        sql, args = _in_clause('input_type', input_types)
+        where += sql
+        params.extend(args)
 
     # Config-name search. Client-side it could only ever match the current
     # page, which made it look broken on a table this size.

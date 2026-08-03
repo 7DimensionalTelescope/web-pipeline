@@ -604,3 +604,47 @@ def test_too_many_filter_values_is_a_400(client, sched_db):
     resp = client.get("/api/scheduler", query_string={"status": ",".join(str(i) for i in range(60))})
     assert resp.status_code == 400
     assert "status" in resp.get_json()["error"]
+
+
+# ---------------------------------------------------------------------------
+# Empty vs absent filter values
+#
+# The UI filter groups are checkboxes, so "no box ticked" is a real selection
+# meaning "show me nothing". Treating it the same as "no filter" showed the
+# whole table instead - the exact opposite of what was asked for.
+# ---------------------------------------------------------------------------
+
+
+def test_absent_filter_means_no_constraint(client, sched_db):
+    body = _get(client, "?limit=0")
+    assert body["total"] == sum(EXPECTED_COUNTS.values())
+
+
+@pytest.mark.parametrize("param", ["status", "config_type", "input_type"])
+def test_present_but_empty_filter_matches_nothing(client, sched_db, param):
+    body = _get(client, f"?{param}=&limit=all")
+    assert body["total"] == 0
+    assert body["data"] == []
+
+
+@pytest.mark.parametrize("param", ["status", "config_type", "input_type"])
+def test_an_empty_filter_still_reports_whole_table_counts(client, sched_db, param):
+    """The checkbox labels come from counts_all, so they have to survive a
+    selection that matches nothing - otherwise every box would read (0) and
+    there would be no way to tell what re-ticking one would give you."""
+    body = _get(client, f"?{param}=&limit=0")
+    assert body["counts_all"] == EXPECTED_COUNTS
+    assert body["total_all"] == sum(EXPECTED_COUNTS.values())
+
+
+def test_empty_filter_is_not_confused_with_a_whitespace_value(client, sched_db):
+    """', ,' is still an empty selection, not a search for a blank status."""
+    body = _get(client, "?status=,%20,&limit=0")
+    assert body["total"] == 0
+
+
+def test_one_empty_group_wins_over_a_populated_one(client, sched_db):
+    """Filter groups are ANDed: nothing ticked in any one of them means no rows,
+    whatever the others say."""
+    body = _get(client, "?status=Processing&config_type=&limit=0")
+    assert body["total"] == 0
