@@ -1,0 +1,72 @@
+/* Time-history charts under the System Status Monitor.
+   Deliberately reuses .dashboard-box / .dashboard-header / .no-data from
+   Dashboard.css so the charts sit in the same frames as the live panel. */
+
+.history-section {
+  margin-top: 20px;
+}
+
+.history-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.history-title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.history-ranges {
+  display: flex;
+  gap: 4px;
+}
+
+.history-range {
+  padding: 3px 10px;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  cursor: pointer;
+  border: 1px solid var(--border-color, #ccc);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.history-range:hover {
+  border-color: #007bff;
+}
+
+.history-range.active {
+  background: #007bff;
+  border-color: #007bff;
+  color: #fff;
+}
+
+.history-meta {
+  margin-left: auto;
+  font-size: 0.78rem;
+  opacity: 0.7;
+}
+
+.history-grid {
+  display: grid;
+  /* Two columns where there is room, one on a narrow screen. Charts need
+     width far more than the bar readouts above them do. */
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 15px;
+}
+
+.history-box {
+  /* The chart is absolutely sized by its wrapper; without min-width: 0 a grid
+     item refuses to shrink below its content and the row overflows. */
+  min-width: 0;
+}
+
+.history-chart {
+  position: relative;
+  height: 220px;
+}

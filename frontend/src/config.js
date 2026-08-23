@@ -23,6 +23,10 @@ export const { baseurl } = config;
 // hidden - see hooks/usePolling.js.
 export const REFRESH_INTERVALS = {
   systemStatus: 30000,   // /status  - host metrics, updated by a 1s daemon anyway
+  systemHistory: 60000,  // /status-history - a chart of the last hours; one new
+                         //   bucket a minute at most, and only polled while the
+                         //   dashboard is expanded
+
   serviceStatus: 60000,  // /service-status - systemd unit state, rarely changes
   scheduler: 20000,      // /scheduler - queue contents
   pipelineTable: 120000, // /pipeline-status - a night's results change slowly

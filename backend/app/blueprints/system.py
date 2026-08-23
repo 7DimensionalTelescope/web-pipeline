@@ -1,7 +1,6 @@
 """Host / service telemetry: disks, systemd unit state and log tails."""
 
 import glob
-import json
 import os
 import re
 import subprocess
@@ -9,6 +8,7 @@ import time
 
 from flask import Blueprint, current_app, jsonify, request
 
+from .. import metrics_history
 from ..utils import read_monitored_disks
 
 bp = Blueprint('system', __name__)
@@ -21,11 +21,14 @@ def get_status():
     /opt/system-monitor only tracks the lyman mounts; balmer (where processed
     data now lives) is measured here so the dashboard shows all of them.
     """
-    try:
-        with open('/tmp/system_status.json', 'r') as f:
-            status = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        status = {}
+    status = metrics_history.read_status_file()
+
+    # Append this snapshot to the history the /api/status-history charts read.
+    # Deliberately after the read and before the merge: the merged disk numbers
+    # are not recorded (see metrics_history for why storage is excluded), and a
+    # failure here must not cost the caller their status. `offer` swallows its
+    # own errors and no-ops if this slot is already written.
+    metrics_history.offer(status)
 
     monitored = read_monitored_disks()
     if monitored:
@@ -40,6 +43,47 @@ def get_status():
         status['disk'] = disk
 
     return jsonify(status)
+
+
+#: Ranges the dashboard offers, and the widest one anybody may ask for. Bounded
+#: so a hand-typed `hours=100000` cannot ask SQLite to bucket the whole table.
+MAX_HISTORY_HOURS = 24 * 90
+MAX_HISTORY_POINTS = 2000
+
+
+@bp.route('/api/status-history', methods=['GET'])
+def get_status_history():
+    """Time history of the host metrics, bucketed for plotting.
+
+    Query parameters:
+      - ``hours``  how far back to look (default 6, max 90 days)
+      - ``points`` how many buckets to return (default 300, max 2000)
+
+    Each point is ``[timestamp_ms, mean, peak]``. Buckets with no samples are
+    omitted rather than zero-filled, so a gap in the chart means the host
+    monitor was not reporting -- not that the machine was idle.
+
+    Storage is not included: see :mod:`app.metrics_history`.
+    """
+    try:
+        hours = float(request.args.get('hours', 6))
+        points = int(request.args.get('points', 300))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'hours and points must be numbers'}), 400
+
+    if not 0 < hours <= MAX_HISTORY_HOURS:
+        return jsonify({'error': f'hours must be between 0 and {MAX_HISTORY_HOURS}'}), 400
+    points = max(10, min(MAX_HISTORY_POINTS, points))
+
+    now = time.time()
+    try:
+        payload = metrics_history.history(now - hours * 3600, now, points=points)
+    except Exception as e:
+        current_app.logger.exception("get_status_history")
+        return jsonify({'error': str(e)}), 500
+
+    payload['hours'] = hours
+    return jsonify(payload)
 
 
 @bp.route('/api/filter-definitions', methods=['GET'])

@@ -85,6 +85,13 @@ TEST_ENV = {
     # The session cookie is Secure in production; the test client speaks http,
     # so it would be dropped and every authenticated test would 401.
     "SDT_SESSION_COOKIE_SECURE": "0",
+    # create_app() starts the metrics sampler thread. A test process has no
+    # business sampling the host, and the thread would outlive the suite.
+    "SDT_METRICS_SAMPLER": "0",
+    # Set so that importing app.metrics_history cannot pick up the production
+    # default and write metrics.sqlite3 into the checkout. The per-test
+    # _metrics_db fixture below moves it again; this only covers the import.
+    "SDT_METRICS_DB": str(TESTS_DIR / "_metrics_import_guard.sqlite3"),
 }
 
 
@@ -141,6 +148,26 @@ def _reset_plot_cache():
     clear_plot_cache()
     yield
     clear_plot_cache()
+
+
+@pytest.fixture(autouse=True)
+def _metrics_db(tmp_path, monkeypatch):
+    """Give every test its own metrics history file.
+
+    The module holds the path in a constant read at import time, and caches
+    "the schema exists" process-wide, so both have to be moved together -- and
+    the offer-once-per-slot guard reset, or the second test in a slot silently
+    records nothing.
+    """
+    try:
+        from app import metrics_history
+    except Exception:
+        yield None
+        return
+    monkeypatch.setattr(metrics_history, "DB_PATH", str(tmp_path / "metrics.sqlite3"))
+    metrics_history._reset_schema_cache()
+    yield tmp_path / "metrics.sqlite3"
+    metrics_history._reset_schema_cache()
 
 
 @pytest.fixture(autouse=True)

@@ -5,6 +5,7 @@ import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { baseurl, REFRESH_INTERVALS } from '../config';
 import { usePolling } from '../hooks/usePolling';
+import StatusHistory from './StatusHistory';
 import '../styles/Dashboard.css';
 
 // Defined at module scope. These used to be declared inside Dashboard, which
@@ -308,6 +309,12 @@ const Dashboard = () => {
           </div>
         </div>
       )}
+
+      {/* Mounted only while expanded, so the collapsed view costs nothing and
+          the history stops polling the moment it is hidden. Deliberately not
+          gated on the live sample above: if the host monitor has died, the
+          history of how it got there is the thing worth looking at. */}
+      {!isCollapsed && <StatusHistory />}
     </div>
   );
 };

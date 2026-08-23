@@ -134,3 +134,10 @@ test.ipynb
 # Nothing in a CRA .env is secret -- REACT_APP_* vars are inlined into the
 # public bundle at build time -- so this file belongs in the repo.
 !frontend/.env
+
+# Host-metrics time history written by app/metrics_history.py (plus SQLite's
+# WAL sidecars and the sampler's leader-election lockfile). Runtime data, and
+# it grows to a few tens of MB.
+backend/metrics.sqlite3
+backend/metrics.sqlite3-*
+backend/metrics.sqlite3.lock

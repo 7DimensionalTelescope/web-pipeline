@@ -51,4 +51,12 @@ def create_app():
     with app.app_context():
         from .routes import api_bp
         app.register_blueprint(api_bp)
+
+    # Records host metrics so the dashboard can chart them over time. Started
+    # in every uWSGI worker, but only the one that wins an flock does the
+    # sampling -- see app/metrics_history.py. Requires `enable-threads` in
+    # wsgi.ini; without it /api/status still samples on each poll.
+    from . import metrics_history
+    metrics_history.start_sampler()
+
     return app
