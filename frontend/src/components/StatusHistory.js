@@ -26,6 +26,8 @@ import {
 } from 'chart.js';
 import 'chartjs-adapter-date-fns';
 import { Line } from 'react-chartjs-2';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import { baseurl, REFRESH_INTERVALS } from '../config';
 import { usePolling } from '../hooks/usePolling';
 import '../styles/StatusHistory.css';
@@ -152,7 +154,34 @@ export function buildDatasets(series, metrics, { aggregated, bucketMs = 0 }) {
   return datasets;
 }
 
-function chartOptions(unit, max) {
+/**
+ * Tick labels as "how long ago", counting back from the right edge.
+ *
+ * Clock times were the obvious choice and the wrong one. Chart.js's default
+ * 12-hour formats rendered "6:00 p.m.", and on the 24 h view the axis read
+ * `6PM | 12AM | 6AM | 6PM` - the same label at both ends, with no way to tell
+ * which day you were looking at. Relative labels sidestep that: on a chart
+ * anchored to now, "-6h" is unambiguous at any range and reads at a glance.
+ * The exact timestamp is still one hover away, in the tooltip.
+ *
+ * One unit for the whole axis, chosen from the range - mixing "-45m" and "-2h"
+ * on one axis makes the spacing look uneven when it is not.
+ *
+ * Note this replaces `time.displayFormats` rather than complementing it: once
+ * `ticks.callback` exists the time scale hands it the raw timestamp and skips
+ * the format table entirely. The tooltip takes a different path
+ * (getLabelForValue -> tooltipFormat) and is unaffected.
+ */
+export function makeTickFormatter(hours, endMs) {
+  const [unit, size] =
+    hours <= 1 ? ['m', 60_000] : hours <= 48 ? ['h', 3_600_000] : ['d', 86_400_000];
+  return (value) => {
+    const ago = Math.round((endMs - value) / size);
+    return ago <= 0 ? 'now' : `-${ago}${unit}`;
+  };
+}
+
+function chartOptions(unit, max, hours, endMs) {
   return {
     responsive: true,
     maintainAspectRatio: false,
@@ -175,8 +204,15 @@ function chartOptions(unit, max) {
     scales: {
       x: {
         type: 'time',
+        // Absolute and unambiguous on hover, which is what you want when
+        // lining a spike up against a log line.
         time: { tooltipFormat: 'yyyy-MM-dd HH:mm:ss' },
-        ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 },
+        ticks: {
+          maxRotation: 0,
+          autoSkip: true,
+          maxTicksLimit: 8,
+          callback: makeTickFormatter(hours, endMs),
+        },
         grid: { display: false },
       },
       y: {
@@ -188,7 +224,7 @@ function chartOptions(unit, max) {
   };
 }
 
-const HistoryChart = React.memo(function HistoryChart({ title, unit, max, datasets }) {
+const HistoryChart = React.memo(function HistoryChart({ title, unit, max, hours, endMs, datasets }) {
   return (
     <div className="dashboard-box history-box">
       <h2 className="dashboard-header">{title}</h2>
@@ -196,7 +232,7 @@ const HistoryChart = React.memo(function HistoryChart({ title, unit, max, datase
         {datasets.length === 0 ? (
           <p className="no-data">No data recorded for this range</p>
         ) : (
-          <Line data={{ datasets }} options={chartOptions(unit, max)} />
+          <Line data={{ datasets }} options={chartOptions(unit, max, hours, endMs)} />
         )}
       </div>
     </div>
@@ -205,10 +241,14 @@ const HistoryChart = React.memo(function HistoryChart({ title, unit, max, datase
 
 const StatusHistory = ({ enabled = true }) => {
   const [range, setRange] = useState('6h');
+  const [collapsed, setCollapsed] = useState(false);
   const [history, setHistory] = useState(null);
   const [error, setError] = useState(null);
 
   const hours = (RANGES.find((r) => r.key === range) || RANGES[1]).hours;
+  // Five charts are the heaviest thing on this page. Collapsed means not
+  // drawn and not fetched, not merely hidden with CSS.
+  const active = enabled && !collapsed;
 
   // Replies can land out of order: 30 d is a much bigger query than 1 h, so
   // clicking 30 d then 1 h can paint the 30 d answer over the 1 h one and
@@ -239,12 +279,14 @@ const StatusHistory = ({ enabled = true }) => {
   const { isPaused } = usePolling(
     fetchHistory,
     REFRESH_INTERVALS.systemHistory,
-    { enabled, immediate: false }
+    { enabled: active, immediate: false }
   );
 
+  // Also refetches on re-expanding, so a panel reopened after an hour is not
+  // showing the hour-old window it was closed with.
   useEffect(() => {
-    if (enabled) fetchHistory();
-  }, [enabled, fetchHistory]);
+    if (active) fetchHistory();
+  }, [active, fetchHistory]);
 
   // True once a point covers more than one sample, which is when mean and peak
   // start to differ and the peak line earns its place.
@@ -276,30 +318,42 @@ const StatusHistory = ({ enabled = true }) => {
   return (
     <div className="history-section">
       <div className="history-toolbar">
-        <h2 className="history-title">History</h2>
-        <div className="history-ranges" role="group" aria-label="History range">
-          {RANGES.map((option) => (
-            <button
-              key={option.key}
-              type="button"
-              className={`history-range${option.key === range ? ' active' : ''}`}
-              aria-pressed={option.key === range}
-              onClick={() => setRange(option.key)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
+        <button
+          type="button"
+          className="history-toggle"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed((was) => !was)}
+        >
+          <h2 className="history-title">History</h2>
+          {collapsed ? <ExpandMoreIcon fontSize="small" /> : <ExpandLessIcon fontSize="small" />}
+        </button>
+        {!collapsed && (
+          <div className="history-ranges" role="group" aria-label="History range">
+            {RANGES.map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                className={`history-range${option.key === range ? ' active' : ''}`}
+                aria-pressed={option.key === range}
+                onClick={() => setRange(option.key)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        )}
         {/* What one point on the chart actually represents. Without it a
             30-day view reads as a 10-second sample that happens to be smooth,
             rather than a two-hour mean. */}
         <span className="history-meta">
-          {history && !isEmpty ? `${formatBucket(history.bucket_seconds)} per point` : ''}
-          {isPaused && ' - paused'}
+          {!collapsed && history && !isEmpty
+            ? `${formatBucket(history.bucket_seconds)} per point`
+            : ''}
+          {!collapsed && isPaused && ' - paused'}
         </span>
       </div>
 
-      {error ? (
+      {collapsed ? null : error ? (
         <div className="dashboard-box error">
           <p>{error}</p>
         </div>
@@ -325,6 +379,8 @@ const StatusHistory = ({ enabled = true }) => {
               title={card.title}
               unit={card.unit}
               max={card.max}
+              hours={hours}
+              endMs={history.end}
               datasets={card.datasets}
             />
           ))}

@@ -11,7 +11,9 @@ import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
-import StatusHistory, { RANGES, buildDatasets, formatBucket, withGaps } from './StatusHistory';
+import StatusHistory, {
+  RANGES, buildDatasets, formatBucket, makeTickFormatter, withGaps,
+} from './StatusHistory';
 
 // axios v1 ships ESM that the CRA jest transform will not parse; a factory mock
 // never loads the real module.
@@ -284,6 +286,92 @@ describe('empty and error states', () => {
     axios.get.mockImplementation(() => Promise.reject(new Error('boom')));
     render(<StatusHistory />);
     await waitFor(() => expect(screen.getByText(/Failed to load history/i)).toBeInTheDocument());
+  });
+});
+
+describe('x tick labels', () => {
+  const END = 1_700_003_600_000;
+  const ago = (ms) => END - ms;
+
+  test('labels count back from now rather than showing a clock time', () => {
+    const label = makeTickFormatter(6, END);
+    expect(label(END)).toBe('now');
+    expect(label(ago(2 * 3600_000))).toBe('-2h');
+    expect(label(ago(6 * 3600_000))).toBe('-6h');
+  });
+
+  test('a 24 h axis cannot show the same label twice', () => {
+    // The default clock formats produced `6PM | 12AM | 6AM | 6PM` - identical
+    // labels at both ends of the chart, with nothing to say which day was
+    // which. This is the regression that motivated the change.
+    const label = makeTickFormatter(24, END);
+    const labels = [0, 6, 12, 18, 24].map((h) => label(ago(h * 3600_000)));
+    expect(labels).toEqual(['now', '-6h', '-12h', '-18h', '-24h']);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  test('one unit for the whole axis, picked from the range', () => {
+    // Mixing "-45m" and "-2h" on one axis makes even spacing look uneven.
+    expect(makeTickFormatter(1, END)(ago(30 * 60_000))).toBe('-30m');
+    expect(makeTickFormatter(24, END)(ago(30 * 60_000))).toBe('-1h');
+    expect(makeTickFormatter(24 * 7, END)(ago(3 * 86_400_000))).toBe('-3d');
+    expect(makeTickFormatter(24 * 30, END)(ago(30 * 86_400_000))).toBe('-30d');
+  });
+
+  test('a tick at or past the right edge reads "now", never "-0h" or "+1h"', () => {
+    const label = makeTickFormatter(6, END);
+    expect(label(END + 5_000)).toBe('now');
+    expect(label(END - 100)).toBe('now');
+  });
+
+  test('the axis uses the formatter and the tooltip stays absolute', async () => {
+    // Chart.js hands ticks.callback the raw timestamp and skips displayFormats
+    // entirely; the tooltip takes a different path, so it keeps a real date.
+    await renderPanel();
+    const axis = lastChart.options.scales.x;
+    expect(axis.ticks.callback(RESPONSE.end)).toBe('now');
+    expect(axis.time.tooltipFormat).toBe('yyyy-MM-dd HH:mm:ss');
+  });
+});
+
+describe('collapsing', () => {
+  const toggle = () => screen.getByRole('button', { name: /history/i });
+
+  test('starts expanded and can be collapsed', async () => {
+    await renderPanel();
+    expect(screen.getAllByTestId('chart').length).toBeGreaterThan(0);
+
+    await act(async () => { userEvent.click(toggle()); });
+    expect(screen.queryAllByTestId('chart')).toHaveLength(0);
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('collapsing hides the range buttons too', async () => {
+    await renderPanel();
+    await act(async () => { userEvent.click(toggle()); });
+    expect(screen.queryByRole('group', { name: /history range/i })).not.toBeInTheDocument();
+  });
+
+  test('a collapsed panel stops polling', async () => {
+    await renderPanel();
+    await act(async () => { userEvent.click(toggle()); });
+    const calls = axios.get.mock.calls.length;
+
+    await flush(120);
+    expect(axios.get.mock.calls.length).toBe(calls);
+  });
+
+  test('re-expanding refetches rather than showing a stale window', async () => {
+    // Reopened after an hour, the panel must not still be showing the window
+    // it was closed with.
+    await renderPanel();
+    await act(async () => { userEvent.click(toggle()); });
+    const calls = axios.get.mock.calls.length;
+
+    await act(async () => { userEvent.click(toggle()); });
+    await flush();
+    expect(axios.get.mock.calls.length).toBe(calls + 1);
+    expect(screen.getAllByTestId('chart').length).toBeGreaterThan(0);
   });
 });
 
