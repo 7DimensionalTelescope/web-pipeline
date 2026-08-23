@@ -5,7 +5,17 @@ import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { baseurl, REFRESH_INTERVALS } from '../config';
 import { usePolling } from '../hooks/usePolling';
-import StatusHistory from './StatusHistory';
+import {
+  CPU_CARD,
+  DEFAULT_RANGE,
+  GpuHistoryChart,
+  HistoryRangePicker,
+  IO_CARD,
+  MetricHistoryChart,
+  NETWORK_CARD,
+  hoursFor,
+  useStatusHistory,
+} from './StatusHistory';
 import '../styles/Dashboard.css';
 
 // Defined at module scope. These used to be declared inside Dashboard, which
@@ -62,6 +72,7 @@ const Dashboard = () => {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [isCollapsed, setIsCollapsed] = useState(true);
+  const [range, setRange] = useState(DEFAULT_RANGE);
 
   const fetchData = useCallback(async () => {
     try {
@@ -75,6 +86,14 @@ const Dashboard = () => {
   }, []);
 
   const { refresh, lastUpdated, isPaused } = usePolling(fetchData, REFRESH_INTERVALS.systemStatus);
+
+  // One window feeds every chart on the page. Only fetched while expanded:
+  // collapsed, none of the charts are mounted, so the query would be for
+  // nobody. The existing Expand/Collapse is what gates the whole history.
+  const { history, error: historyError } = useStatusHistory({
+    hours: hoursFor(range),
+    enabled: !isCollapsed,
+  });
 
   const partitions = useMemo(
     () => (data?.disk?.partitions || []).filter((d) => d && typeof d.percent === 'number'),
@@ -162,6 +181,13 @@ const Dashboard = () => {
         {isCollapsed ? <ExpandMoreIcon /> : <ExpandLessIcon />}
       </div>
 
+      {/* One picker for every chart on the page - they all read the same
+          window, and per-chart ranges would invite comparing two charts that
+          are not showing the same hours. */}
+      {!isCollapsed && !error && data && (
+        <HistoryRangePicker range={range} onChange={setRange} history={history} />
+      )}
+
       {error ? (
         <div className="dashboard-box error">
           <p>{error}</p>
@@ -197,10 +223,17 @@ const Dashboard = () => {
         <div className="dashboard-grid">
           <div className="dashboard-column">
             <div className="dashboard-box">
-              <h2 className="dashboard-header">CPU</h2>
+              <h2 className="dashboard-header">
+                CPU
+                <span className="header-note">
+                  {data.cpu?.percent ?? 0}% cpu / {data.memory?.percent ?? 0}% mem now
+                </span>
+              </h2>
               <div className="dashboard-content">
-                <StatusBar label="Usage" value={data.cpu?.percent ?? 0} color="#007BFF" />
-                <StatusBar label="Memory" value={data.memory?.percent ?? 0} color="#007BFF" />
+                {/* The Usage and Memory bars used to live here. A bar and a
+                    chart of the same number side by side were two readouts of
+                    one fact; the chart's right edge is the bar. */}
+                <MetricHistoryChart history={history} error={historyError} card={CPU_CARD} />
                 {data.cpu?.cores && (
                   <div className="core-usage-container">
                     <span className="default-label">Core Usage:</span>
@@ -211,30 +244,19 @@ const Dashboard = () => {
             </div>
 
             <div className="dashboard-box">
-              <h2 className="dashboard-header">GPU</h2>
+              <h2 className="dashboard-header">
+                GPU
+                {gpus.length > 0 && (
+                  <span className="header-note">
+                    {gpus.map((g) => g.utilization ?? 0).join(' / ')}% util
+                    {' / '}
+                    {gpus.map((g) => g.temperature ?? 0).join(' / ')}&deg;C now
+                  </span>
+                )}
+              </h2>
               <div className="dashboard-content">
                 {gpus.length > 0 ? (
-                  gpus.map((gpu, index) => {
-                    const usagePercent = Math.round((gpu.used / gpu.total) * 100);
-                    return (
-                      <div key={index} className="gpu-section">
-                        <h3 className="bold-label">GPU {index + 1}</h3>
-                        <StatusBar
-                          label="Memory"
-                          value={usagePercent}
-                          unit={`% (${gpu.used}/${gpu.total}MB)`}
-                          color="#6F42C1"
-                        />
-                        {gpu.utilization !== undefined && (
-                          <StatusBar
-                            label="Utilization"
-                            value={gpu.utilization}
-                            color="#6F42C1"
-                          />
-                        )}
-                      </div>
-                    );
-                  })
+                  <GpuHistoryChart history={history} error={historyError} />
                 ) : (
                   <p className="no-data">No GPU detected</p>
                 )}
@@ -268,53 +290,32 @@ const Dashboard = () => {
             </div>
 
             <div className="dashboard-box">
-              <h2 className="dashboard-header">Disk I/O</h2>
+              <h2 className="dashboard-header">
+                Disk I/O
+                <span className="header-note">
+                  {data.io?.read_speed ?? 0} / {data.io?.write_speed ?? 0} Mbps now
+                </span>
+              </h2>
               <div className="dashboard-content">
-                <StatusBar
-                  label="Read"
-                  value={data.io?.read_speed ?? 0}
-                  unit=" Mbps"
-                  color="#FFA500"
-                  max={1000}
-                />
-                <StatusBar
-                  label="Write"
-                  value={data.io?.write_speed ?? 0}
-                  unit=" Mbps"
-                  color="#FFA500"
-                  max={1000}
-                />
+                <MetricHistoryChart history={history} error={historyError} card={IO_CARD} />
               </div>
             </div>
 
             <div className="dashboard-box">
-              <h2 className="dashboard-header">Network</h2>
+              <h2 className="dashboard-header">
+                Network
+                <span className="header-note">
+                  {Math.round(data.network?.download_speed ?? 0)} /{' '}
+                  {Math.round(data.network?.upload_speed ?? 0)} Mbps now
+                </span>
+              </h2>
               <div className="dashboard-content">
-                <StatusBar
-                  label="Download"
-                  value={Math.round(data.network?.download_speed ?? 0)}
-                  unit=" Mbps"
-                  color="#FFA500"
-                  max={10000}
-                />
-                <StatusBar
-                  label="Upload"
-                  value={Math.round(data.network?.upload_speed ?? 0)}
-                  unit=" Mbps"
-                  color="#FFA500"
-                  max={10000}
-                />
+                <MetricHistoryChart history={history} error={historyError} card={NETWORK_CARD} />
               </div>
             </div>
           </div>
         </div>
       )}
-
-      {/* Mounted only while expanded, so the collapsed view costs nothing and
-          the history stops polling the moment it is hidden. Deliberately not
-          gated on the live sample above: if the host monitor has died, the
-          history of how it got there is the thing worth looking at. */}
-      {!isCollapsed && <StatusHistory />}
     </div>
   );
 };
