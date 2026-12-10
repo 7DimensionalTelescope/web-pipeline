@@ -260,6 +260,8 @@ const COLUMN_SORTERS = {
   config_type: { value: (r) => r.config_type, compare: compareText },
   priority: { value: (r) => r.priority, compare: compareNumber },
   status: { value: (r) => r.status, compare: compareStatus },
+  // Empty dispatch is the local host; match what the Host cell displays.
+  host: { value: (r) => r.dispatch || "proton", compare: compareText },
   pid_state_thread_vmrss: { value: (r) => r.pid, compare: compareNumber },
 };
 
@@ -344,7 +346,7 @@ const Queue = () => {
   // whole-table counts once they arrive; an unseeded option reads as ticked.
   // Hardcoding the keys here is what produced the "no list" bug - see
   // optionsFromCounts.
-  const [filters, setFilters] = useState({ run: {}, group: {}, status: {} });
+  const [filters, setFilters] = useState({ run: {}, group: {}, status: {}, host: {} });
 
   /**
    * Everything the summary box and the filter panel need, in a single pass.
@@ -357,6 +359,7 @@ const Queue = () => {
     const byStatus = new Map(); // label as the API spells it -> count
     const byRun = new Map();
     const byGroup = new Map();
+    const byHost = new Map();
     const countsByStatusKey = new Map(); // normalised key -> count
 
     if (serverStats?.counts) {
@@ -372,6 +375,9 @@ const Queue = () => {
       Object.entries(serverStats.byConfigType || {}).forEach(([group, n]) =>
         byGroup.set(group || 'Unknown', n)
       );
+      Object.entries(serverStats.byDispatch || {}).forEach(([host, n]) =>
+        byHost.set(host || 'proton', n)
+      );
     } else {
       for (let i = 0; i < queueData.length; i += 1) {
         const item = queueData[i];
@@ -381,6 +387,8 @@ const Queue = () => {
         byRun.set(run, (byRun.get(run) || 0) + 1);
         const group = item.config_type || 'Unknown';
         byGroup.set(group, (byGroup.get(group) || 0) + 1);
+        const host = item.dispatch || 'proton';
+        byHost.set(host, (byHost.get(host) || 0) + 1);
         const key = normalizeStatusKey(item.status);
         countsByStatusKey.set(key, (countsByStatusKey.get(key) || 0) + 1);
       }
@@ -393,10 +401,11 @@ const Queue = () => {
       return byRank !== 0 ? byRank : a.localeCompare(b);
     });
 
-    // Run and Group checkboxes come from the same aggregates, so the panel can
-    // only ever offer values that exist.
+    // Run, Group and Host checkboxes come from the same aggregates, so the
+    // panel can only ever offer values that exist.
     const run = optionsFromCounts(Object.fromEntries(byRun));
     const group = optionsFromCounts(Object.fromEntries(byGroup));
+    const host = optionsFromCounts(Object.fromEntries(byHost));
 
     return {
       total: serverStats?.total ?? queueData.length,
@@ -405,18 +414,22 @@ const Queue = () => {
       byStatus: Array.from(byStatus.entries()),
       byRun: Array.from(byRun.entries()),
       byGroup: Array.from(byGroup.entries()),
+      byHost: Array.from(byHost.entries()),
       countsByStatusKey,
       statusOptions,
       runOptions: run.keys,
       runLabels: run.labels,
       groupOptions: group.keys,
       groupLabels: group.labels,
+      hostOptions: host.keys,
+      hostLabels: host.labels,
     };
   }, [queueData, serverStats]);
 
   const statusOptionsInData = useStableList(queueStats.statusOptions);
   const runOptions = useStableList(queueStats.runOptions);
   const groupOptions = useStableList(queueStats.groupOptions);
+  const hostOptions = useStableList(queueStats.hostOptions);
 
   // Seed every group from the options the server reported. Only statuses have a
   // non-default: everything else starts ticked.
@@ -437,9 +450,10 @@ const Queue = () => {
       seed('status', statusOptionsInData, (k) => !STATUSES_OFF_BY_DEFAULT.has(k));
       seed('run', runOptions, () => true);
       seed('group', groupOptions, () => true);
+      seed('host', hostOptions, () => true);
       return changed ? next : prev;
     });
-  }, [statusOptionsInData, runOptions, groupOptions]);
+  }, [statusOptionsInData, runOptions, groupOptions, hostOptions]);
 
   const queryParams = useMemo(() => {
     const p = { limit: ROWS_PER_PAGE, offset: page * ROWS_PER_PAGE, order: 'active' };
@@ -452,10 +466,12 @@ const Queue = () => {
     if (run) p.input_type = run.join(',');
     const grp = selectedOf(filters.group, groupOptions);
     if (grp) p.config_type = grp.join(',');
+    const host = selectedOf(filters.host, hostOptions);
+    if (host) p.dispatch = host.join(',');
     const q = deferredConfigFilter.trim();
     if (q) p.search = q;
     return p;
-  }, [filters, page, deferredConfigFilter, statusOptionsInData, runOptions, groupOptions]);
+  }, [filters, page, deferredConfigFilter, statusOptionsInData, runOptions, groupOptions, hostOptions]);
 
   // Fetch one page of the queue.
   //
@@ -502,6 +518,8 @@ const Queue = () => {
                 payload.counts_all_by_input_type || payload.counts_by_input_type || null,
               byConfigType:
                 payload.counts_all_by_config_type || payload.counts_by_config_type || null,
+              byDispatch:
+                payload.counts_all_by_dispatch || payload.counts_by_dispatch || null,
             }
       );
       setError(null);
@@ -796,6 +814,14 @@ const Queue = () => {
         },
       },
       {
+        // Scheduler column was renamed external → dispatch; empty = local host.
+        header: "Host",
+        id: "host",
+        accessorKey: "dispatch",
+        enableSorting: true,
+        cell: ({ getValue }) => getValue() || "proton",
+      },
+      {
         header: "PID",
         id: "pid_state_thread_vmrss",
         accessorKey: "pid",
@@ -1071,6 +1097,30 @@ const Queue = () => {
                       />
                       <span className="filter-label-text">
                         {queueStats.groupLabels.get(group) || group}
+                      </span>
+                    </label>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Host filter: dispatch column; empty DB value shows as proton */}
+            <div className="filter-group">
+              <div className="filter-group-title">Host</div>
+              <div className="filter-options">
+                {hostOptions.length === 0 ? (
+                  <span className="summary-no-data">No hosts in queue</span>
+                ) : (
+                  hostOptions.map(host => (
+                    <label key={host} className="filter-label">
+                      <input
+                        type="checkbox"
+                        checked={filters.host[host] !== false}
+                        onChange={() => handleFilterChange('host', host)}
+                        className="filter-checkbox"
+                      />
+                      <span className="filter-label-text">
+                        {queueStats.hostLabels.get(host) || host}
                       </span>
                     </label>
                   ))

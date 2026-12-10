@@ -17,6 +17,7 @@ from app.blueprints import scheduler as scheduler_bp
 
 
 # The production schema, verbatim (sqlite3 /var/db/scheduler.db ".schema").
+# ``dispatch`` was formerly named ``external`` (worker host; empty = local).
 _SCHEMA = """
 CREATE TABLE scheduler (
     "index" INTEGER PRIMARY KEY,
@@ -31,7 +32,8 @@ CREATE TABLE scheduler (
     pid INTEGER,
     "kwargs" TEXT,
     process_start TEXT,
-    process_end TEXT
+    process_end TEXT,
+    dispatch TEXT
 );
 """
 
@@ -66,10 +68,11 @@ def _make_db(path):
                 '{"k": "v"}',                        # kwargs
                 "2026-08-02T01:00:00" if status != "Ready" else "",
                 "2026-08-02T01:00:30" if status in ("Completed", "Failed") else "",
+                "balmer" if status == "Processing" and i % 2 == 0 else "",  # dispatch
             )
         )
     conn.executemany(
-        'INSERT INTO scheduler VALUES (' + ",".join("?" * 13) + ")", rows
+        'INSERT INTO scheduler VALUES (' + ",".join("?" * 14) + ")", rows
     )
     conn.commit()
     conn.close()
@@ -120,8 +123,8 @@ def test_row_shape_is_unchanged(client, sched_db):
     row = _get(client, "?limit=1")["data"][0]
     assert set(row) == {
         "index", "config", "config_type", "input_type", "priority", "status",
-        "dependent_idx", "pid", "process_start", "process_end", "duration",
-        "state", "threads", "vmrss_kb",
+        "dependent_idx", "pid", "process_start", "process_end", "dispatch",
+        "duration", "state", "threads", "vmrss_kb",
     }
 
 
@@ -287,6 +290,44 @@ def test_counts_by_input_type_and_config_type(client, sched_db):
     assert set(body["counts_by_input_type"]) == {"Daily", "Reprocess"}
     assert sum(body["counts_by_config_type"].values()) == TOTAL_ROWS
     assert set(body["counts_by_config_type"]) == {"science", "masterframe"}
+    assert sum(body["counts_by_dispatch"].values()) == TOTAL_ROWS
+    # Fixture: one of the two Processing rows is dispatched to balmer;
+    # everything else (including the other Processing row) is local / proton.
+    assert body["counts_by_dispatch"] == {"proton": TOTAL_ROWS - 1, "balmer": 1}
+
+
+def test_dispatch_filter_selects_hosts(client, sched_db):
+    balmer = _get(client, "?dispatch=balmer&limit=all")
+    assert balmer["count"] == 1
+    assert all(row["dispatch"] == "balmer" for row in balmer["data"])
+
+    local = _get(client, "?dispatch=proton&limit=all")
+    assert local["count"] == TOTAL_ROWS - 1
+    assert all(not row["dispatch"] for row in local["data"])
+
+    both = _get(client, "?dispatch=proton,balmer&limit=0")
+    assert both["total"] == TOTAL_ROWS
+
+
+@pytest.mark.parametrize("param", ["status", "config_type", "input_type", "dispatch"])
+def test_empty_filter_matches_nothing(client, sched_db, param):
+    body = _get(client, f"?{param}=&limit=0")
+    assert body["total"] == 0
+
+
+@pytest.mark.parametrize("param", ["status", "config_type", "input_type", "dispatch"])
+def test_counts_all_survive_a_filter(client, sched_db, param):
+    """The checkbox labels come from counts_all, so they have to survive a
+    filter that would otherwise zero out every other option."""
+    body = _get(client, f"?{param}=science&limit=0") if param == "config_type" else (
+        _get(client, f"?{param}=Ready&limit=0") if param == "status" else (
+            _get(client, f"?{param}=Daily&limit=0") if param == "input_type" else
+            _get(client, f"?{param}=proton&limit=0")
+        )
+    )
+    assert body["counts_all"] == EXPECTED_COUNTS
+    assert "proton" in body["counts_all_by_dispatch"]
+    assert sum(body["counts_all_by_dispatch"].values()) == TOTAL_ROWS
 
 
 def test_counts_follow_the_filters(client, sched_db):

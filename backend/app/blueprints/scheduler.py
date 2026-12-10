@@ -46,6 +46,7 @@ TERMINAL_STATUSES = frozenset({'Completed', 'Failed', 'Rejected', 'Stashed'})
 _ROW_COLUMNS = (
     '"index"', 'config', 'config_type', 'input_type', 'priority',
     'status', 'dependent_idx', 'pid', 'process_start', 'process_end',
+    'dispatch',
 )
 
 
@@ -184,6 +185,37 @@ def _in_clause(column, values):
     return f' AND LOWER({column}) IN ({placeholders})', [v.lower() for v in values]
 
 
+# Empty / NULL ``dispatch`` means the local host. The UI and the filter query
+# param both use this sentinel so a checkbox can select those rows.
+LOCAL_HOST = 'proton'
+
+# SQL expression that turns empty dispatch into the LOCAL_HOST label used by
+# counts and the Host filter checkboxes.
+_HOST_SQL = (
+    "CASE WHEN dispatch IS NULL OR dispatch = '' THEN '"
+    + LOCAL_HOST
+    + "' ELSE dispatch END"
+)
+
+
+def _dispatch_clause(values):
+    """Filter on worker host. ``proton`` matches empty/NULL dispatch."""
+    if not values:
+        return ' AND 1 = 0', []
+    lowered = [v.lower() for v in values]
+    want_local = LOCAL_HOST in lowered
+    named = [v for v in lowered if v != LOCAL_HOST]
+    parts = []
+    params = []
+    if named:
+        placeholders = ','.join('?' * len(named))
+        parts.append(f'LOWER(dispatch) IN ({placeholders})')
+        params.extend(named)
+    if want_local:
+        parts.append("(dispatch IS NULL OR dispatch = '')")
+    return ' AND (' + ' OR '.join(parts) + ')', params
+
+
 def _build_filters():
     """Return (where_sql, params) shared by the page query and the counts."""
     where = ''
@@ -208,6 +240,13 @@ def _build_filters():
     input_types = _parse_list(None, 'input_type')
     if input_types is not None:
         sql, args = _in_clause('input_type', input_types)
+        where += sql
+        params.extend(args)
+
+    # Host checkbox group (``dispatch`` column; empty = local / proton).
+    hosts = _parse_list(None, 'dispatch')
+    if hosts is not None:
+        sql, args = _dispatch_clause(hosts)
         where += sql
         params.extend(args)
 
@@ -246,23 +285,26 @@ def _duration(process_start, process_end):
 
 
 def _aggregate_counts(cur, where, params):
-    """Per-status / per-input_type / per-config_type totals in one table scan.
+    """Per-status / per-input_type / per-config_type / per-host totals.
 
-    Grouping on all three at once keeps this to a single pass; the distinct
+    Grouping on all four at once keeps this to a single pass; the distinct
     combinations number in the low tens, so the regrouping below is free. The
     filters are the same ones applied to the page, so with ``?status=Ready``
-    the ``counts`` map contains only that key.
+    the ``counts`` map contains only that key. Empty ``dispatch`` is reported
+    as ``proton`` so the Host filter can tick it.
     """
     cur.execute(
-        'SELECT status, input_type, config_type, COUNT(*) AS n '
+        'SELECT status, input_type, config_type, ' + _HOST_SQL + ' AS host, '
+        'COUNT(*) AS n '
         'FROM scheduler WHERE 1=1' + where +
-        ' GROUP BY status, input_type, config_type',
+        ' GROUP BY status, input_type, config_type, host',
         params,
     )
 
     by_status = {}
     by_input_type = {}
     by_config_type = {}
+    by_dispatch = {}
     total = 0
     for row in cur.fetchall():
         n = row['n']
@@ -270,8 +312,9 @@ def _aggregate_counts(cur, where, params):
         by_status[row['status']] = by_status.get(row['status'], 0) + n
         by_input_type[row['input_type']] = by_input_type.get(row['input_type'], 0) + n
         by_config_type[row['config_type']] = by_config_type.get(row['config_type'], 0) + n
+        by_dispatch[row['host']] = by_dispatch.get(row['host'], 0) + n
 
-    return total, by_status, by_input_type, by_config_type
+    return total, by_status, by_input_type, by_config_type, by_dispatch
 
 
 # Keyed by database path, not a single global slot. Production only ever has
@@ -306,10 +349,11 @@ def _unfiltered_counts(cur):
             return entry["value"]
 
     cur.execute(
-        'SELECT status, input_type, config_type, COUNT(*) AS n '
-        'FROM scheduler GROUP BY status, input_type, config_type'
+        'SELECT status, input_type, config_type, ' + _HOST_SQL + ' AS host, '
+        'COUNT(*) AS n '
+        'FROM scheduler GROUP BY status, input_type, config_type, host'
     )
-    by_status, by_input_type, by_config_type = {}, {}, {}
+    by_status, by_input_type, by_config_type, by_dispatch = {}, {}, {}, {}
     total = 0
     for row in cur.fetchall():
         n = row['n']
@@ -317,12 +361,14 @@ def _unfiltered_counts(cur):
         by_status[row['status']] = by_status.get(row['status'], 0) + n
         by_input_type[row['input_type']] = by_input_type.get(row['input_type'], 0) + n
         by_config_type[row['config_type']] = by_config_type.get(row['config_type'], 0) + n
+        by_dispatch[row['host']] = by_dispatch.get(row['host'], 0) + n
 
     value = {
         'total': total,
         'status': by_status,
         'input_type': by_input_type,
         'config_type': by_config_type,
+        'dispatch': by_dispatch,
     }
     with _all_counts_lock:
         _all_counts_cache[db_path] = {"at": now, "value": value}
@@ -337,6 +383,8 @@ def get_scheduler_data():
 
     - ``status``      exact match on the status column ('Ready', 'Processing', ...)
     - ``config_type`` exact match on config_type ('science', ...)
+    - ``input_type``  exact match on input_type ('Daily', ...)
+    - ``dispatch``    worker host; empty DB values are selected as ``proton``
     - ``is_ready``    0 or 1
     - ``limit``       rows to return. Default 500, maximum 5000.
                       ``limit=0``   -> no rows at all, aggregates only.
@@ -378,8 +426,8 @@ def get_scheduler_data():
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
 
-        total, by_status, by_input_type, by_config_type = _aggregate_counts(
-            cur, where, params
+        total, by_status, by_input_type, by_config_type, by_dispatch = (
+            _aggregate_counts(cur, where, params)
         )
         all_counts = _unfiltered_counts(cur)
 
@@ -422,6 +470,8 @@ def get_scheduler_data():
                 'pid': row['pid'],
                 'process_start': row['process_start'],
                 'process_end': row['process_end'],
+                # Formerly ``external``; empty means the local host (proton).
+                'dispatch': row['dispatch'] or '',
                 'duration': _duration(row['process_start'], row['process_end']),
                 'state': None,
                 'threads': None,
@@ -453,12 +503,14 @@ def get_scheduler_data():
             'counts': by_status,
             'counts_by_input_type': by_input_type,
             'counts_by_config_type': by_config_type,
+            'counts_by_dispatch': by_dispatch,
             # Whole-table totals, ignoring the filters above, so the filter UI
             # can show what selecting an option would yield.
             'total_all': all_counts['total'],
             'counts_all': all_counts['status'],
             'counts_all_by_input_type': all_counts['input_type'],
             'counts_all_by_config_type': all_counts['config_type'],
+            'counts_all_by_dispatch': all_counts['dispatch'],
         })
 
     except sqlite3.Error as e:
