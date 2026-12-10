@@ -160,7 +160,7 @@ def get_plot():
     if version != 'v1':
         unknown = [p for p in param if not is_qa_column(p)]
         if unknown:
-            return jsonify({'error': f'Unknown QA parameter(s): {", ".join(unknown)}'}), 400
+            return jsonify({'error': f'Invalid QA parameter(s): {", ".join(unknown)}'}), 400
 
     # Serving a hit skips the scan, the grouping and the serialisation.
     cache_key = (version or 'v2', image_type or '', ','.join(param), date_min or '', date_max or '')

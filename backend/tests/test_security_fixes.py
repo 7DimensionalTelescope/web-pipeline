@@ -12,20 +12,26 @@ INJECTIONS = [
     "seeing,(SELECT 1)",
     "seeing FROM image_qa; --",
     "pg_sleep(5)",
-    "seeing,zp_auto,made_up",
+    "seeing' OR '1'='1",
+    "seeing;DROP TABLE image_qa",
+    "1+1",
+    "seeing.id",
 ]
 
 
 @pytest.mark.parametrize("raw", INJECTIONS)
-def test_plot_rejects_names_that_are_not_image_qa_columns(client, fake_db, raw):
+def test_plot_rejects_invalid_sql_identifiers(client, fake_db, raw):
     resp = client.get("/api/plot", query_string={"param": raw})
     assert resp.status_code == 400
-    assert "Unknown QA parameter" in resp.get_json()["error"]
+    assert "Invalid QA parameter" in resp.get_json()["error"]
     assert fake_db.calls == [], "nothing may reach the database"
 
 
-def test_plot_accepts_the_parameters_the_frontend_requests(client, fake_db):
-    for raw in ("clipmed,clipstd", "uniform", "sigmean", "seeingsd", "zp_auto", "ul5_5", "bin2mad"):
+def test_plot_accepts_valid_identifiers_including_future_columns(client, fake_db):
+    for raw in (
+        "clipmed,clipstd", "uniform", "sigmean", "seeingsd",
+        "zp_auto", "ul5_5", "bin2mad", "new_qa_metric_v3",
+    ):
         assert client.get("/api/plot", query_string={"param": raw}).status_code == 200, raw
 
 
