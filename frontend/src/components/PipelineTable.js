@@ -4,6 +4,7 @@ import { format } from "date-fns";
 import axios from "axios";
 import { baseurl } from '../config';
 import Popup from './Popup';
+import PasswordForm from './PasswordForm';
 import { getProgressColor } from './statusColors';
 import "../styles/PipelineTable.css";
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -443,6 +444,7 @@ const PipelineTable = ({ initialDate }) => {
   const [selectedDate, setSelectedDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [newComment, setNewComment] = useState("");
   const [commentAuthor, setCommentAuthor] = useState("");
+  const [commentLoginRow, setCommentLoginRow] = useState(null);
   // Removed selectedUnits, units, unitLabels, and related handlers
   const [showLoading, setShowLoading] = useState(true);
   const [filterDefs, setFilterDefs] = useState(null);
@@ -708,7 +710,11 @@ const PipelineTable = ({ initialDate }) => {
   
         handleCommentClick(row, row.masterframe);
       } catch (err) {
-        console.error("Error adding comment:", err);
+        if (err.response?.status === 401) {
+          setCommentLoginRow(row); // no session yet: ask for the password, then retry
+        } else {
+          console.error("Error adding comment:", err);
+        }
       }
     },
     [newComment, commentAuthor, handleCommentClick]   
@@ -1183,6 +1189,16 @@ const PipelineTable = ({ initialDate }) => {
           </>
         ) : null}
       </Popup>
+      <PasswordForm
+        open={commentLoginRow !== null}
+        onPasswordSubmit={() => {
+          const row = commentLoginRow;
+          setCommentLoginRow(null);
+          handleAddComment(row);
+        }}
+        onCancel={() => setCommentLoginRow(null)}
+        description="Please enter the password to post a comment."
+      />
     </div>
   );
 };

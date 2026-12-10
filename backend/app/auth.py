@@ -163,7 +163,8 @@ def validate_password():
         return response, 429
 
     data = request.get_json(silent=True) or {}
-    password = data.get('password') or request.args.get('password')
+    # Body only: a query-string password lands in the nginx and uWSGI request logs.
+    password = data.get('password')
     valid_password = os.getenv("SDT_ACCESS_PASSWORD")
 
     if not valid_password:

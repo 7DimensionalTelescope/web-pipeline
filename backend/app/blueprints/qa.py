@@ -10,7 +10,7 @@ from datetime import date, datetime
 
 from flask import Blueprint, Response, current_app, jsonify, request
 
-from ..database import DatabaseV1Handler, is_groupable_qa_param
+from ..database import DatabaseV1Handler, is_groupable_qa_param, is_qa_column
 from ..utils import group_image_qa_with_stats
 from . import common
 from .common import GROUP_LIMIT
@@ -154,6 +154,13 @@ def get_plot():
     param = [p for p in raw_param.split(',') if p]
     if not param:
         return jsonify({'error': 'Empty "param" query parameter'}), 400
+
+    # The v2 reader joins these names into its SELECT list unquoted; v1 maps
+    # them through its own table.
+    if version != 'v1':
+        unknown = [p for p in param if not is_qa_column(p)]
+        if unknown:
+            return jsonify({'error': f'Unknown QA parameter(s): {", ".join(unknown)}'}), 400
 
     # Serving a hit skips the scan, the grouping and the serialisation.
     cache_key = (version or 'v2', image_type or '', ','.join(param), date_min or '', date_max or '')

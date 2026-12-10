@@ -72,9 +72,37 @@ QA_NUMERIC_COLUMNS = frozenset({
 })
 
 
+# The remaining image_qa columns (pipeline ImageQATable, stable 41ce296). The
+# v2 reader puts requested names into its SELECT list unquoted, so a name must
+# be in QA_COLUMNS before it gets there.
+QA_OTHER_COLUMNS = frozenset({
+    "id", "process_status_id", "created_at", "updated_at",
+    "image_name", "image_type", "image_group", "image_path", "imageid",
+    "m_epoch", "pipe_ver", "nightdate", "unit", "filter", "object",
+    "n_binning", "gain", "camera", "date_obs",
+    "sanity", "inspcomm", "rej_proc", "err_msgs", "ppflag",
+    "numfrac", "ellip",
+    "backval", "backsig", "backfrac", "backoff", "backsys", "backpeak",
+    "backpksn", "egainemp", "egainsd", "backscl", "backn", "backref",
+    "ntrailpx", "ntrailim", "cov_5",
+    "inf_filt", "inf_dezp", "inf_fil2", "inf_dezf",
+    "pntgdev", "padev", "wsep_q2", "wsep_p95",
+    "nfltraw", "nfltused", "nfltuncf", "shifted",
+    "sbitc00", "sbitc01", "sbitc02", "sbitc03", "sbitc04", "sbitc05",
+    "sbitc06", "sbitc07", "sbitc08", "sbitc09", "sbitc10", "sbitc11",
+    "sbitc12", "sbitc13", "sbitc14", "sbitc15",
+})
+QA_COLUMNS = QA_NUMERIC_COLUMNS | QA_OTHER_COLUMNS
+
+
 def is_groupable_qa_param(param: str) -> bool:
     """True when ``param`` is a numeric image_qa column we can aggregate."""
     return param in QA_NUMERIC_COLUMNS
+
+
+def is_qa_column(param: str) -> bool:
+    """True when ``param`` is an image_qa column."""
+    return param in QA_COLUMNS
 
 
 def get_image_qa_grouped(

@@ -11,11 +11,12 @@ import os
 
 from flask import Blueprint, current_app, jsonify, request, send_file
 
+from ..auth import login_required
 from ..const import DATA_DIR
 from ..utils import (
     get_request_params,
     link_to_images,
-    resolve_allowed_path,
+    resolve_comments_file,
     resolve_existing_path,
     strip_data_root,
 )
@@ -230,7 +231,14 @@ def get_image():
         }), 500
 
 
-@bp.route('/api/comments', methods=["GET", "POST"])
+@bp.route('/api/comments', methods=["POST"])
+@login_required
+def add_comment():
+    """Append a comment; needs the shared-password session."""
+    return get_comments()
+
+
+@bp.route('/api/comments', methods=["GET"])
 def get_comments():
     """Handle GET and POST requests for comments.
 
@@ -245,7 +253,7 @@ def get_comments():
 
     # The path came straight from a query parameter and was passed to
     # makedirs()/open("a") — confine it to the data roots before touching disk.
-    resolved = resolve_allowed_path(comments_file)
+    resolved = resolve_comments_file(comments_file)
     if resolved is None:
         return jsonify({'error': 'Invalid file path'}), 400
     comments_file = resolved
@@ -269,9 +277,6 @@ def get_comments():
             "datetime": clean(data["datetime"]),  # Keep consistent with frontend
             "text": clean(data["comment"]),
         }
-
-        # Ensure the directory exists
-        os.makedirs(os.path.dirname(comments_file), exist_ok=True)
 
         # Append the comment to the file
         try:

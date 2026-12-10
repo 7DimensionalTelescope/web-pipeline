@@ -78,6 +78,19 @@ def resolve_existing_path(candidate: str) -> Optional[str]:
     return None
 
 
+def resolve_comments_file(candidate: str) -> Optional[str]:
+    """Comments file of an existing config: <config>.txt beside <config>.yml under a data root."""
+    resolved = resolve_allowed_path(candidate)
+    if resolved is None or not resolved.endswith(".txt"):
+        return None
+    data_roots = tuple(_norm_root(r) for r in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS))
+    if not resolved.startswith(data_roots):
+        return None
+    if not os.path.isfile(resolved[:-len(".txt")] + ".yml"):
+        return None
+    return resolved
+
+
 def strip_data_root(path: str) -> str:
     """Drop whichever data root ``path`` sits under, leaving a relative path."""
     for root in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS):

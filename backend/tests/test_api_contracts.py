@@ -103,11 +103,11 @@ def test_plot_v1_forwards_the_date_range(client, patch_v1_handler):
 
 def test_plot_v2_receives_the_full_param_list(client, fake_db):
     """The v2 handler takes a list of columns; that split must be preserved."""
-    resp = client.get("/api/plot?param=seeing,zp&type=science")
+    resp = client.get("/api/plot?param=seeing,zp_auto&type=science")
     assert resp.status_code == 200
     kind, param, kwargs = fake_db.calls[0]
     assert kind == "get_image_qa"
-    assert param == ["seeing", "zp"]
+    assert param == ["seeing", "zp_auto"]
     assert kwargs["image_type"] == "science"
 
 
@@ -154,7 +154,7 @@ def test_plot_still_groups_in_python_for_non_aggregatable_params(client, patch_g
     SQL, so it must fall back to the Python grouping rather than dumping every
     raw row over a multi-month range."""
     rows = [
-        {"nightdate": "2025-01-01", "unit": "7DT01", "filter": "m650", "made_up": v}
+        {"nightdate": "2025-01-01", "unit": "7DT01", "filter": "m650", "backval": v}
         for v in (1.0, 2.0, 3.0, 4.0, 5.0)
     ]
 
@@ -164,7 +164,7 @@ def test_plot_still_groups_in_python_for_non_aggregatable_params(client, patch_g
 
     patch_get_db(DB())
 
-    resp = client.get("/api/plot?param=made_up&dateMin=2025-01-01&dateMax=2025-03-01")
+    resp = client.get("/api/plot?param=backval&dateMin=2025-01-01&dateMax=2025-03-01")
     assert resp.status_code == 200
     (payload,) = resp.get_json()
     assert (payload["min"], payload["median"], payload["max"]) == (1.0, 3.0, 5.0)
@@ -350,24 +350,25 @@ def test_missing_file_path_is_a_400(client, endpoint):
     assert "file_path" in resp.get_json()["error"]
 
 
-def test_comments_post_rejects_a_body_with_missing_fields(client, tmp_path, monkeypatch):
+def test_comments_post_rejects_a_body_with_missing_fields(auth_client, tmp_path, monkeypatch):
     """Field validation must happen even for an allowed path."""
     from app import utils
 
     root = tmp_path / "processed"
-    root.mkdir()
+    (root / "2025-01-01").mkdir(parents=True)
+    (root / "2025-01-01" / "comments.yml").write_text("")
     monkeypatch.setattr(utils, "DATA_ROOTS", [str(root) + "/"])
     monkeypatch.setattr(utils, "MASTERFRAME_ROOTS", [])
     monkeypatch.setattr(utils, "ALLOWED_READ_ROOTS", [str(root) + "/"])
 
-    resp = client.post(
+    resp = auth_client.post(
         "/api/comments",
         query_string={"file_path": str(root / "2025-01-01" / "comments.txt")},
         json={"author": "a"},
     )
     assert resp.status_code == 400
     assert "Missing field" in resp.get_json()["error"]
-    assert not (root / "2025-01-01").exists(), "must not create dirs before validating"
+    assert not (root / "2025-01-01" / "comments.txt").exists(), "must not write before validating"
 
 
 # ---------------------------------------------------------------------------
