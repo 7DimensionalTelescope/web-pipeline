@@ -160,6 +160,8 @@ def get_plot():
     if version != 'v1':
         unknown = [p for p in param if not is_qa_column(p)]
         if unknown:
+            client_ip = request.headers.get('X-Forwarded-For', request.remote_addr)
+            current_app.logger.warning("Rejected invalid QA param from %s: %r", client_ip, unknown)
             return jsonify({'error': f'Invalid QA parameter(s): {", ".join(unknown)}'}), 400
 
     # Serving a hit skips the scan, the grouping and the serialisation.
