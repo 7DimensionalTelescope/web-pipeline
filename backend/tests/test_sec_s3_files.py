@@ -182,7 +182,7 @@ def test_comment_datetime_is_stamped_by_the_server(auth_client, comments_target)
     resp = _post(auth_client, comments_target, {"author": "a", "datetime": "not-a-date", "comment": "c"})
     assert resp.status_code == 200, resp.data
     author, stamp, text = comments_target.read_text().rstrip("\n").split("|")
-    assert (author, text) == ("a", "c")
+    assert (author, text) == ("test-operator", "c")
     assert stamp != "not-a-date"
     assert stamp.endswith("Z") and len(stamp) == len("2026-12-11T03:04:05.123Z")
     datetime.fromisoformat(stamp[:-1] + "+00:00")
@@ -194,7 +194,6 @@ def test_comment_without_a_datetime_is_accepted(auth_client, comments_target):
 
 
 @pytest.mark.parametrize("body", [
-    {"author": "a" * 201, "datetime": "2025-01-01T00:00:00Z", "comment": "c"},
     {"author": "a", "datetime": "2025-01-01T00:00:00Z", "comment": "c" * 10001},
 ])
 def test_overlong_comment_fields_are_refused(auth_client, comments_target, body):

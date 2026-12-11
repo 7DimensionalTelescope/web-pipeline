@@ -8,6 +8,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import PipelineTable from './PipelineTable';
+import { signedIn, withSession } from '../testSession';
 
 // axios v1 ships ESM, which the CRA jest transform will not parse.
 jest.mock('axios', () => ({
@@ -35,11 +36,10 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 async function postComment() {
-  render(<PipelineTable initialDate="2025-01-01" />);
+  render(withSession(signedIn('member'), <PipelineTable initialDate="2025-01-01" />));
   const [button] = await screen.findAllByTitle('Comments');
   userEvent.click(button);
-  userEvent.type(await screen.findByPlaceholderText('Your name'), 'me');
-  userEvent.type(screen.getByPlaceholderText('Add a comment...'), 'x');
+  userEvent.type(await screen.findByPlaceholderText('Add a comment...'), 'x');
   userEvent.click(screen.getByText('Post Comment'));
 }
 

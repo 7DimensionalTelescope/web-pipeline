@@ -412,8 +412,8 @@ def test_live_proc_values_are_passed_through(client, sched_db, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_rerun_still_reports_not_implemented(client):
-    resp = client.post("/api/rerun")
+def test_rerun_still_reports_not_implemented(auth_client):
+    resp = auth_client.post("/api/rerun")
     assert resp.status_code == 501
     assert resp.get_json()["success"] is False
 

@@ -18,6 +18,8 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+from werkzeug.security import generate_password_hash
+
 BACKEND_DIR = Path(__file__).resolve().parent
 FIXTURES = BACKEND_DIR / "test"
 STUB_DIR = BACKEND_DIR / "tests" / "_stub_pipeline"
@@ -103,6 +105,17 @@ def _build_scheduler_db(path):
     return path
 
 
+def write_dev_users(state):
+    """One member and one operator with fresh passwords, in a new dir: never over a user file --state may hold."""
+    path = Path(tempfile.mkdtemp(prefix="users-", dir=state)) / "users.json"
+    passwords = {"dev-member": secrets.token_urlsafe(9), "dev-operator": secrets.token_urlsafe(9)}
+    path.write_text(json.dumps({
+        name: {"hash": generate_password_hash(password), "role": name.split("-")[1]}
+        for name, password in passwords.items()
+    }))
+    return path, passwords
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=5001)
@@ -117,7 +130,8 @@ def main():
     os.environ["SDT_METRICS_SAMPLER"] = "0"
     os.environ["SDT_SESSION_COOKIE_SECURE"] = "0"
     os.environ.setdefault("SDT_SECRET_KEY", secrets.token_urlsafe(32))
-    os.environ.setdefault("SDT_ACCESS_PASSWORD", "dev")
+    users_file, passwords = write_dev_users(state)
+    os.environ["SDT_USERS_FILE"] = str(users_file)
     os.environ.setdefault("SDT_STATUS_FILE", str(FIXTURES / "status.json"))
 
     scheduler_db = Path(args.scheduler_db).resolve() if args.scheduler_db else state / "scheduler.db"
@@ -146,7 +160,9 @@ def main():
     common.get_db = lambda: fixtures
     common.get_image_qa_grouped = fixtures.get_image_qa_grouped
 
-    print(f"devserver: state={state} scheduler_db={scheduler_db} password={os.environ['SDT_ACCESS_PASSWORD']!r}")
+    print(f"devserver: state={state} scheduler_db={scheduler_db}")
+    for name, password in passwords.items():
+        print(f"devserver: account {name} password {password}")
     app.run(host="127.0.0.1", port=args.port, debug=False, use_reloader=False, threaded=True)
 
 

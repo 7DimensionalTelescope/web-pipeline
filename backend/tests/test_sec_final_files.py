@@ -165,4 +165,4 @@ def test_comment_append_still_creates_the_file(auth_client, roots):
     resp = auth_client.post("/api/comments", query_string={"file_path": str(target)},
                             json={"author": "a", "comment": "hello"})
     assert resp.status_code == 200
-    assert target.read_text().startswith("a|") and target.read_text().endswith("|hello\n")
+    assert target.read_text().startswith("test-operator|") and target.read_text().endswith("|hello\n")

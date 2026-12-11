@@ -52,11 +52,10 @@ def test_plot_v1_keeps_its_own_parameter_names(client, patch_v1_handler):
     assert seen == ["zp"]
 
 
-def test_validate_password_ignores_a_query_string_password(client, monkeypatch):
-    monkeypatch.setenv("SDT_ACCESS_PASSWORD", "correct-horse")
-    resp = client.post("/api/validate-password?password=correct-horse", json={})
+def test_validate_password_ignores_a_query_string_password(client):
+    resp = client.post("/api/validate-password?username=test-operator&password=operator-pass-not-real", json={})
     assert resp.status_code == 401
-    assert resp.get_json()["valid"] is False
+    assert resp.get_json()["success"] is False
 
 
 @pytest.fixture()
@@ -88,10 +87,10 @@ def test_comments_post_appends_beside_the_config(auth_client, config_dir):
     resp = auth_client.post("/api/comments", query_string={"file_path": str(target)}, json=COMMENT)
     assert resp.status_code == 200, resp.data
     author, stamp, text = target.read_text().rstrip("\n").split("|")
-    assert (author, text) == ("a", "hello")
+    assert (author, text) == ("test-operator", "hello")
     datetime.fromisoformat(stamp.replace("Z", "+00:00"))  # stamped by the server
     got = auth_client.get("/api/comments", query_string={"file_path": str(target)}).get_json()
-    assert got == {"comments": [{"author": "a", "datetime": stamp, "text": "hello"}]}
+    assert got == {"comments": [{"author": "test-operator", "datetime": stamp, "text": "hello"}]}
 
 
 def test_comments_get_stays_open(client, config_dir):

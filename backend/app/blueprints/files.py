@@ -11,9 +11,9 @@ import os
 from datetime import datetime as _dt, timezone
 from zlib import adler32
 
-from flask import Blueprint, current_app, jsonify, request, send_file
+from flask import Blueprint, current_app, jsonify, request, send_file, session
 
-from ..auth import login_required
+from ..auth import role_required
 from ..utils import (
     MissingPipelineCall,
     config_figures,
@@ -242,9 +242,9 @@ def get_image():
 
 
 @bp.route('/api/comments', methods=["POST"])
-@login_required
+@role_required('member')
 def add_comment():
-    """Append a comment; needs the shared-password session."""
+    """Append a comment; the author is the session's account."""
     return get_comments()
 
 
@@ -277,16 +277,15 @@ def get_comments():
         if not isinstance(data, dict) or not data:
             return jsonify({"error": "No data provided"}), 400
 
-        missing = [k for k in ("author", "comment") if not data.get(k)]
-        if missing:
-            return jsonify({"error": f"Missing field(s): {', '.join(missing)}"}), 400
+        if not data.get("comment"):
+            return jsonify({"error": "Missing field(s): comment"}), 400
 
         # Newlines would forge extra comment records in the pipe-delimited file.
         def clean(value):
             return str(value).replace("\n", " ").replace("\r", " ").replace("|", "/")
 
         comment = {
-            "author": clean(data["author"]),
+            "author": clean(session["user"]),
             # Keep consistent with frontend: toISOString() shape, stamped here, never taken from the client.
             "datetime": _dt.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "text": clean(data["comment"]),

@@ -281,10 +281,10 @@ def test_masterframe_status_asks_for_preprocess(client, patch_get_db):
 # ---------------------------------------------------------------------------
 
 
-def test_rerun_reports_not_implemented(client):
+def test_rerun_reports_not_implemented(auth_client):
     """It used to answer "rerun completed successfully" with the body commented
     out, so the UI showed success for a no-op."""
-    resp = client.post("/api/rerun")
+    resp = auth_client.post("/api/rerun")
     assert resp.status_code == 501
     body = resp.get_json()
     assert body["success"] is False
@@ -459,47 +459,34 @@ def test_error_responses_are_json(client):
 # ---------------------------------------------------------------------------
 
 
-def test_validate_password_rejects_a_wrong_password(client, monkeypatch):
-    monkeypatch.setenv("SDT_ACCESS_PASSWORD", "correct-horse")
-    resp = client.post("/api/validate-password", json={"password": "wrong"})
+def test_validate_password_rejects_a_wrong_password(client):
+    resp = client.post("/api/validate-password", json={"username": "test-operator", "password": "wrong"})
     assert resp.status_code == 401
-    assert resp.get_json() == {"valid": False}
+    assert resp.get_json() == {"success": False, "error": "Wrong user name or password."}
 
 
-def test_validate_password_rejects_an_empty_body(client, monkeypatch):
-    monkeypatch.setenv("SDT_ACCESS_PASSWORD", "correct-horse")
+def test_validate_password_rejects_an_empty_body(client):
     resp = client.post("/api/validate-password", json={})
     assert resp.status_code == 401
 
 
-def test_validate_password_accepts_the_configured_password(client, monkeypatch):
-    monkeypatch.setenv("SDT_ACCESS_PASSWORD", "correct-horse")
-    resp = client.post("/api/validate-password", json={"password": "correct-horse"})
+def test_validate_password_accepts_an_account(client):
+    resp = client.post("/api/validate-password",
+                       json={"username": "test-operator", "password": "operator-pass-not-real"})
     assert resp.status_code == 200
-    assert resp.get_json()["valid"] is True
+    assert resp.get_json() == {"success": True, "user": "test-operator", "role": "operator"}
 
 
-def test_validate_password_refuses_when_no_password_is_configured(client, monkeypatch):
-    """Regression: an unset SDT_ACCESS_PASSWORD used to compare equal to a
-    missing "password" field (None == None) and authenticate everyone."""
-    monkeypatch.delenv("SDT_ACCESS_PASSWORD", raising=False)
-    resp = client.post("/api/validate-password", json={})
-    assert resp.status_code != 200
-    assert resp.get_json()["valid"] is False
-
-
-def test_validate_password_is_throttled(client, monkeypatch):
-    monkeypatch.setenv("SDT_ACCESS_PASSWORD", "correct-horse")
+def test_validate_password_is_throttled(client):
     codes = [
-        client.post("/api/validate-password", json={"password": "nope"}).status_code
+        client.post("/api/validate-password", json={"username": "test-operator", "password": "nope"}).status_code
         for _ in range(15)
     ]
     assert 429 in codes, "the shared password can be brute-forced at wire speed"
 
 
-def test_a_wrong_password_issues_no_session(client, monkeypatch):
-    monkeypatch.setenv("SDT_ACCESS_PASSWORD", "correct-horse")
-    client.post("/api/validate-password", json={"password": "nope"})
+def test_a_wrong_password_issues_no_session(client):
+    client.post("/api/validate-password", json={"username": "test-operator", "password": "nope"})
     resp = client.post("/api/remove-task", json={"index": 0})
     assert resp.status_code == 401
 

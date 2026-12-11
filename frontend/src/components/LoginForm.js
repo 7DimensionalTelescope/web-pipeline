@@ -4,13 +4,8 @@ import axios from 'axios';
 import '../App.css';
 import { baseurl } from '../config';
 
-const PasswordForm = ({
-    open,
-    onPasswordSubmit,
-    onCancel,
-    title = 'Secure Access',
-    description = 'Please enter the password to continue.'
-}) => {
+const LoginForm = ({ open, notice, onLoggedIn, onCancel }) => {
+    const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
     const [submitting, setSubmitting] = useState(false);
@@ -22,12 +17,14 @@ const PasswordForm = ({
     const baseId = useId();
     const titleId = `${baseId}-title`;
     const descriptionId = `${baseId}-description`;
+    const usernameId = `${baseId}-username`;
     const inputId = `${baseId}-password`;
 
     const inputRef = useRef(null);
 
     useEffect(() => {
         if (open) {
+            setUsername('');
             setPassword('');
             setError('');
             setSubmitting(false);
@@ -45,18 +42,17 @@ const PasswordForm = ({
         setSubmitting(true);
         try {
             // withCredentials so the server's signed session cookie is stored
-            // and replayed: the destructive queue endpoints now check it
-            // server-side rather than trusting the client's say-so.
+            // and replayed: the server checks it on every restricted request.
             const response = await axios.post(
                 `${baseurl}/validate-password`,
-                { password },
+                { username, password },
                 { withCredentials: true }
             );
 
-            if (response.data.valid) {
-                onPasswordSubmit();
+            if (response.data.success) {
+                onLoggedIn();
             } else {
-                setError('Invalid password');
+                setError('Wrong user name or password.');
             }
         } catch (err) {
             const status = err.response?.status;
@@ -68,12 +64,12 @@ const PasswordForm = ({
                     : '';
                 setError((err.response?.data?.error || 'Too many attempts.') + wait);
             } else if (status === 401) {
-                setError('Invalid password');
-            } else if (status === 500 && err.response?.data?.error) {
-                // e.g. the access password is not configured on the server.
+                setError(err.response?.data?.error || 'Wrong user name or password.');
+            } else if (status === 503 && err.response?.data?.error) {
+                // No accounts on the server yet; the sentence names the tool.
                 setError(err.response.data.error);
             } else {
-                setError('An error occurred while validating the password');
+                setError('An error occurred while logging in.');
             }
         } finally {
             setSubmitting(false);
@@ -90,8 +86,8 @@ const PasswordForm = ({
         }
     }, [error]);
 
-    const handleChange = (e) => {
-        setPassword(e.target.value);
+    const handleChange = (setValue) => (e) => {
+        setValue(e.target.value);
         // Drop a stale error as soon as the value changes, so the alert never
         // describes something the user has already corrected.
         if (error) {
@@ -116,16 +112,34 @@ const PasswordForm = ({
         >
             <DialogTitle id={titleId}>
                 <Typography variant="h6" component="div" className="password-form-title">
-                    {title}
+                    Log in
                 </Typography>
             </DialogTitle>
             <form onSubmit={handleSubmit} noValidate>
                 <DialogContent>
                     <Typography id={descriptionId} variant="body1" component="p" gutterBottom>
-                        {description}
+                        {notice || 'Enter your user name and password.'}
                     </Typography>
                     <TextField
                         autoFocus
+                        id={usernameId}
+                        name="username"
+                        margin="dense"
+                        label="User name"
+                        fullWidth
+                        required
+                        value={username}
+                        onChange={handleChange(setUsername)}
+                        autoComplete="username"
+                        slotProps={{
+                            htmlInput: {
+                                autoCapitalize: 'off',
+                                autoCorrect: 'off',
+                                spellCheck: 'false',
+                            },
+                        }}
+                    />
+                    <TextField
                         id={inputId}
                         name="password"
                         inputRef={inputRef}
@@ -135,7 +149,7 @@ const PasswordForm = ({
                         fullWidth
                         required
                         value={password}
-                        onChange={handleChange}
+                        onChange={handleChange(setPassword)}
                         error={!!error}
                         helperText={error || ' '}
                         autoComplete="current-password"
@@ -169,7 +183,7 @@ const PasswordForm = ({
                         aria-disabled={submitting}
                         aria-busy={submitting}
                     >
-                        Submit
+                        Log in
                     </Button>
                 </DialogActions>
             </form>
@@ -177,4 +191,4 @@ const PasswordForm = ({
     );
 };
 
-export default PasswordForm;
+export default LoginForm;

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import { baseurl } from '../config';
+import { useSession } from '../session';
 import { formatCount, formatSources, NO_SOURCE, orderReasons, SOURCE_TOKENS } from './staleFormat';
 
 export const ROWS_PER_PAGE = 50;
@@ -212,6 +213,7 @@ function StaleTable({ sweepId, filters, page, options, onFilter, onClear, onPage
   const [chosenSort, setChosenSort] = useState(null);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
+  const { sessionEnded } = useSession();
 
   const paramsKey = JSON.stringify(filterParams(filters));
   const sort = chosenSort || DEFAULT_SORT[view];
@@ -224,10 +226,11 @@ function StaleTable({ sweepId, filters, page, options, onFilter, onClear, onPage
       .then((r) => { if (current) { setResult({ view, ...r.data }); setError(null); } })
       .catch((err) => {
         console.error('Error fetching stale table:', err);
-        if (current) setError(err.response?.data?.error || 'Failed to load the table of stale products.');
+        if (err.response?.status === 401) sessionEnded();
+        else if (current) setError(err.response?.data?.error || 'Failed to load the table of stale products.');
       });
     return () => { current = false; };
-  }, [view, paramsKey, page, sweepId, chosenSort]);
+  }, [view, paramsKey, page, sweepId, chosenSort, sessionEnded]);
 
   const switchView = (key) => {
     setView(key);

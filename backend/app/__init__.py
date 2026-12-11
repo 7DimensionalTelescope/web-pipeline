@@ -1,3 +1,4 @@
+import logging
 import os
 from datetime import timedelta
 
@@ -16,6 +17,8 @@ load_dotenv()
 def create_app():
     app = Flask(__name__, static_folder='../../frontend/build', static_url_path="/static/")
     app.config.from_object('config.Config')
+    # Login and operator-action lines are INFO; the default level would drop them.
+    app.logger.setLevel(logging.INFO)
 
     # Signing key for the session cookie issued by /api/validate-password.
     # load_secret_key() raises with instructions if SDT_SECRET_KEY is unset --

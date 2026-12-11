@@ -25,7 +25,7 @@ from flask import Blueprint, current_app, jsonify, request
 from pipeline.const import SCHEDULER_DB_PATH
 from pipeline.services.scheduler import Scheduler
 
-from ..auth import login_required
+from ..auth import role_required
 from ..utils import MissingPipelineCall, path_handler, read_proc_status
 
 bp = Blueprint('scheduler', __name__)
@@ -567,6 +567,7 @@ def get_scheduler_data():
 
 
 @bp.route('/api/rerun', methods=["POST"])
+@role_required('operator')
 def rerun_pipeline():
     # The body of this endpoint was commented out, but it still answered with
     # "rerun completed successfully" so the UI reported success for a request
@@ -578,7 +579,7 @@ def rerun_pipeline():
 
 
 @bp.route('/api/rerun-task', methods=['POST'])
-@login_required
+@role_required('operator')
 def rerun_task():
     """
     Rerun a task by index
@@ -606,7 +607,7 @@ def rerun_task():
 
 
 @bp.route('/api/stash-task', methods=['POST'])
-@login_required
+@role_required('operator')
 def stash_task():
     """
     Rerun a task by index
@@ -637,7 +638,7 @@ def stash_task():
 
 
 @bp.route('/api/remove-task', methods=['POST'])
-@login_required
+@role_required('operator')
 def remove_task():
     """
     Rerun a task by index

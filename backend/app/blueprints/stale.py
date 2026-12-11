@@ -20,7 +20,7 @@ from flask import Blueprint, Response, current_app, jsonify, request
 
 import pipeline.const
 
-from ..auth import login_required
+from ..auth import role_required
 
 bp = Blueprint('stale', __name__)
 
@@ -177,6 +177,7 @@ def _counts(cur, sweep_id):
 
 
 @bp.route('/api/stale/status', methods=['GET'])
+@role_required('member')
 def get_stale_status():
     """Is the stored picture current: the run state, the plans, the counts. Polled."""
     directory = _sweep_dir()
@@ -271,6 +272,7 @@ def _summary(cur):
 
 
 @bp.route('/api/stale/summary', methods=['GET'])
+@role_required('member')
 def get_stale_summary():
     """Aggregates of the latest snapshot, computed once per snapshot file."""
     global _summary_cache
@@ -408,6 +410,7 @@ def _query(handler):
 
 
 @bp.route('/api/stale/products', methods=['GET'])
+@role_required('member')
 def get_stale_products():
     """A page of stale products under the filters."""
 
@@ -454,6 +457,7 @@ def _config_page(cur, where, params, sort, order, limit, offset):
 
 
 @bp.route('/api/stale/configs', methods=['GET'])
+@role_required('member')
 def get_stale_configs():
     """A page of the configs a rerun starts from, with their stale products counted."""
 
@@ -508,6 +512,7 @@ def get_stale_configs():
 
 
 @bp.route('/api/stale/configs.txt', methods=['GET'])
+@role_required('member')
 def get_stale_configs_txt():
     """The science_config names of the selection, one per line, for a rerun cell."""
 
@@ -523,7 +528,7 @@ def get_stale_configs_txt():
 
 
 @bp.route('/api/stale/refresh', methods=['POST'])
-@login_required
+@role_required('operator')
 def request_stale_refresh():
     """Leave a request file for the sweep service."""
     directory = _sweep_dir()

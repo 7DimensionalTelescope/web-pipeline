@@ -84,17 +84,6 @@
   font-size: var(--font-size-md);
 }
 
-.stale-warning {
-  flex-basis: 100%;
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--status-warn-graphic);
-  border-radius: var(--radius-sm);
-  color: var(--status-warn-text);
-  font-size: var(--font-size-md);
-  overflow-wrap: anywhere;
-}
-
 .stale-badge {
   display: inline-block;
   margin-right: var(--space-2);

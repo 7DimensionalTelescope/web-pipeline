@@ -566,7 +566,6 @@
   gap: var(--space-2);
 }
 
-.author-input,
 .comment-input {
   box-sizing: border-box;
   padding: var(--space-2);
@@ -579,23 +578,17 @@
   width: 100%;
 }
 
-.author-input {
-  min-height: var(--control-height);
-}
-
 .comment-input {
   min-height: 60px;
   resize: vertical;
 }
 
-.author-input:focus,
 .comment-input:focus {
   outline: none;
   border-color: var(--status-ok-solid);
   box-shadow: 0 0 0 3px rgba(30, 126, 52, 0.2);
 }
 
-.author-input:focus-visible,
 .comment-input:focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: var(--focus-ring-offset);
@@ -1113,7 +1106,6 @@
     gap: var(--space-3);
   }
 
-  .author-input,
   .comment-input {
     padding: var(--space-3);
     font-size: var(--font-size-lg);

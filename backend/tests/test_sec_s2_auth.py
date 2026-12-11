@@ -21,10 +21,9 @@ def reset_spoofed_key():
 # auth-01: the throttle key is the real peer, not X-Forwarded-For
 
 
-def test_throttle_ignores_a_client_supplied_forwarded_for(client, monkeypatch):
-    monkeypatch.setenv("SDT_ACCESS_PASSWORD", "correct-horse")
+def test_throttle_ignores_a_client_supplied_forwarded_for(client):
     codes = [
-        client.post("/api/validate-password", json={"password": "nope"},
+        client.post("/api/validate-password", json={"username": "test-operator", "password": "nope"},
                     headers={"X-Forwarded-For": f"10.0.0.{i}"}).status_code
         for i in range(15)
     ]
@@ -32,12 +31,11 @@ def test_throttle_ignores_a_client_supplied_forwarded_for(client, monkeypatch):
 
 
 def test_a_spoofed_forwarded_for_cannot_lock_out_another_address(
-        client, monkeypatch, reset_spoofed_key):
-    monkeypatch.setenv("SDT_ACCESS_PASSWORD", "correct-horse")
+        client, reset_spoofed_key):
     for _ in range(12):
-        client.post("/api/validate-password", json={"password": "nope"},
+        client.post("/api/validate-password", json={"username": "test-operator", "password": "nope"},
                     headers={"X-Forwarded-For": "203.0.113.9"})
-    resp = client.post("/api/validate-password", json={"password": "nope"},
+    resp = client.post("/api/validate-password", json={"username": "test-operator", "password": "nope"},
                        environ_base={"REMOTE_ADDR": "203.0.113.9"})
     assert resp.status_code == 401
 
@@ -90,7 +88,8 @@ def test_a_fresh_session_is_still_accepted(auth_client):
 
 
 def test_session_cookie_does_not_collide_with_other_apps_on_the_host(client):
-    resp = client.post("/api/validate-password", json={"password": "test-only-password"})
+    resp = client.post("/api/validate-password",
+                       json={"username": "test-operator", "password": "operator-pass-not-real"})
     assert resp.status_code == 200
     cookies = resp.headers.getlist("Set-Cookie")
     assert any(c.startswith("sdt_pipeline_session=") for c in cookies)
@@ -109,7 +108,7 @@ def test_a_too_session_cookie_does_not_log_the_pipeline_out(auth_client):
 def test_validate_password_with_a_non_object_body_is_a_401(client, body):
     resp = client.post("/api/validate-password", json=body)
     assert resp.status_code == 401
-    assert resp.get_json() == {"valid": False}
+    assert resp.get_json()["success"] is False
 
 
 # Q-08: request bodies are capped before the JSON is parsed

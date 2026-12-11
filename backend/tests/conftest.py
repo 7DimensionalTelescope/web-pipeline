@@ -105,7 +105,6 @@ def pytest_collection_modifyitems(config, items):
 # these exist so create_app() can build a signed-session app in a test process.
 TEST_ENV = {
     "SDT_SECRET_KEY": "test-only-signing-key-not-a-real-secret",
-    "SDT_ACCESS_PASSWORD": "test-only-password",
     # The session cookie is Secure in production; the test client speaks http,
     # so it would be dropped and every authenticated test would 401.
     "SDT_SESSION_COOKIE_SECURE": "0",
@@ -119,10 +118,34 @@ TEST_ENV = {
 }
 
 
+# Fake accounts of the session-wide user file: name -> (password, role).
+TEST_ACCOUNTS = {
+    "test-member": ("member-pass-not-real", "member"),
+    "test-operator": ("operator-pass-not-real", "operator"),
+}
+
+
+def write_users_file(path, accounts):
+    """A user file as manage_users.py writes it; a cheap hash keeps the suite fast."""
+    import json
+
+    from werkzeug.security import generate_password_hash
+
+    Path(path).write_text(json.dumps({
+        name: {"hash": generate_password_hash(password, method="pbkdf2:sha256:1000"), "role": role}
+        for name, (password, role) in accounts.items()
+    }))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _test_environment():
-    previous = {k: os.environ.get(k) for k in TEST_ENV}
-    os.environ.update(TEST_ENV)
+    import tempfile
+
+    users_file = Path(tempfile.mkdtemp()) / "users.json"
+    write_users_file(users_file, TEST_ACCOUNTS)
+    env = {**TEST_ENV, "SDT_USERS_FILE": str(users_file)}
+    previous = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
     yield
     for key, value in previous.items():
         if value is None:
@@ -161,18 +184,42 @@ def client(app):
     return app.test_client()
 
 
-@pytest.fixture()
-def auth_client(app):
-    """A client holding a valid session cookie."""
+def login(app, name):
+    """A client logged in as one of TEST_ACCOUNTS."""
     from app.auth import _password_throttle
 
     client = app.test_client()
     _password_throttle.reset("127.0.0.1")
     resp = client.post(
-        "/api/validate-password", json={"password": TEST_ENV["SDT_ACCESS_PASSWORD"]}
+        "/api/validate-password", json={"username": name, "password": TEST_ACCOUNTS[name][0]}
     )
     assert resp.status_code == 200, resp.data
     return client
+
+
+@pytest.fixture()
+def login_as(app):
+    return lambda name: login(app, name)
+
+
+@pytest.fixture()
+def member_client(app):
+    return login(app, "test-member")
+
+
+@pytest.fixture()
+def auth_client(app):
+    """A client holding an operator's session cookie."""
+    return login(app, "test-operator")
+
+
+@pytest.fixture()
+def users_file(tmp_path, monkeypatch):
+    """A user file of this test alone, holding TEST_ACCOUNTS."""
+    path = tmp_path / "users.json"
+    write_users_file(path, TEST_ACCOUNTS)
+    monkeypatch.setenv("SDT_USERS_FILE", str(path))
+    return path
 
 
 @pytest.fixture(autouse=True)

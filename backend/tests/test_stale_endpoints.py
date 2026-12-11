@@ -19,6 +19,12 @@ import pytest
 from app.blueprints import stale as stale_bp
 
 
+@pytest.fixture()
+def client(member_client):
+    """The Stale tab's reads need a member's session."""
+    return member_client
+
+
 # The tables of pipeline/cli/stale_sweep (SCHEMA there, stale_products as pandas.to_sql makes it).
 _SCHEMA = """
 CREATE TABLE sweep (

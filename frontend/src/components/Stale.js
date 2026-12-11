@@ -17,6 +17,7 @@ import axios from 'axios';
 import CircularProgress from '@mui/material/CircularProgress';
 import { baseurl, REFRESH_INTERVALS } from '../config';
 import { usePolling } from '../hooks/usePolling';
+import { useSession } from '../session';
 import StaleStatus from './StaleStatus';
 import StaleSummary from './StaleSummary';
 import StaleTable from './StaleTable';
@@ -44,6 +45,7 @@ const Stale = () => {
   const [page, setPage] = useState(0);
   const [summary, setSummary] = useState(null);
   const [summaryError, setSummaryError] = useState(null);
+  const { sessionEnded } = useSession();
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -52,9 +54,13 @@ const Stale = () => {
       setError(null);
     } catch (err) {
       console.error('Error fetching stale status:', err);
-      setError('Failed to load the status of the stale-product sweep.');
+      if (err.response?.status === 401) {
+        sessionEnded();
+      } else {
+        setError('Failed to load the status of the stale-product sweep.');
+      }
     }
-  }, []);
+  }, [sessionEnded]);
 
   const { refresh } = usePolling(fetchStatus, REFRESH_INTERVALS.staleStatus);
 
@@ -67,10 +73,11 @@ const Stale = () => {
       .then((r) => { if (current) { setSummary(r.data); setSummaryError(null); } })
       .catch((err) => {
         console.error('Error fetching stale summary:', err);
-        if (current) setSummaryError('Failed to load the summary of stale products.');
+        if (err.response?.status === 401) sessionEnded();
+        else if (current) setSummaryError('Failed to load the summary of stale products.');
       });
     return () => { current = false; };
-  }, [sweepId]);
+  }, [sweepId, sessionEnded]);
 
   const handleFilter = useCallback((patch) => {
     setFilters((prev) => ({ ...prev, ...patch }));

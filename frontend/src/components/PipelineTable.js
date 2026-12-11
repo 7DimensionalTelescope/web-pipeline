@@ -4,7 +4,7 @@ import { format, isValid } from "date-fns";
 import axios from "axios";
 import { baseurl } from '../config';
 import Popup, { imagesPayload } from './Popup';
-import PasswordForm from './PasswordForm';
+import { ROLE_REFUSED, useSession } from '../session';
 import { getProgressColor } from './statusColors';
 import "../styles/PipelineTable.css";
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -331,9 +331,11 @@ const ScienceDetailRow = React.memo(function ScienceDetailRow({
           <button className="icon-btn" title="Comments" onClick={() => onCommentClick(row, false)}>
             <CommentIcon fontSize="small" />
           </button>
-          <button className="icon-btn" title="Rerun" onClick={() => onRerun(row, false)}>
-            <RefreshIcon fontSize="small" />
-          </button>
+          {onRerun && (
+            <button className="icon-btn" title="Rerun" onClick={() => onRerun(row, false)}>
+              <RefreshIcon fontSize="small" />
+            </button>
+          )}
         </div>
       </td>
     </tr>
@@ -449,8 +451,7 @@ const PipelineTable = ({ initialDate }) => {
   const deferredSearchTerm = useDeferredValue(searchTerm);
   const [selectedDate, setSelectedDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [newComment, setNewComment] = useState("");
-  const [commentAuthor, setCommentAuthor] = useState("");
-  const [commentLoginRow, setCommentLoginRow] = useState(null);
+  const { isMember, isOperator, sessionEnded, refresh: refreshSession } = useSession();
   // Removed selectedUnits, units, unitLabels, and related handlers
   const [showLoading, setShowLoading] = useState(true);
   const [filterDefs, setFilterDefs] = useState(null);
@@ -709,14 +710,11 @@ const PipelineTable = ({ initialDate }) => {
 
   const handleAddComment = useCallback(
     async (row) => {
-      if (!newComment.trim() || !commentAuthor.trim()) return;
+      if (!newComment.trim()) return;
   
       try {
-        const commentData = {
-          comment: newComment,
-          author: commentAuthor,
-          datetime: new Date().toISOString(),
-        };
+        // The server sets the author (the session's account) and the time.
+        const commentData = { comment: newComment };
   
         // Get comments file path directly from the data
         let commentsFilePath = row.comments_file || '';
@@ -727,19 +725,21 @@ const PipelineTable = ({ initialDate }) => {
         );
   
         setNewComment("");
-        setCommentAuthor("");
   
         handleCommentClick(row, row.masterframe);
       } catch (err) {
         if (err.response?.status === 401) {
-          setCommentLoginRow(row); // no session yet: ask for the password, then retry
+          sessionEnded();
+        } else if (err.response?.status === 403) {
+          alert(ROLE_REFUSED);
+          refreshSession();
         } else {
           console.error("Error adding comment:", err);
           alert(err.response?.data?.error || "Could not add the comment");
         }
       }
     },
-    [newComment, commentAuthor, handleCommentClick]   
+    [newComment, handleCommentClick, sessionEnded, refreshSession]   
   );
 
 
@@ -753,6 +753,15 @@ const PipelineTable = ({ initialDate }) => {
         fetchMasterframeData(selectedDate);
       } catch (err) {
         console.error("Error sending rerun request:", err);
+        if (err.response?.status === 401) {
+          sessionEnded();
+          return;
+        }
+        if (err.response?.status === 403) {
+          alert(ROLE_REFUSED);
+          refreshSession();
+          return;
+        }
         // Surface what the server actually said. /api/rerun is not implemented
         // and now says so (501) instead of reporting a success that never
         // happened.
@@ -760,7 +769,7 @@ const PipelineTable = ({ initialDate }) => {
         alert("Rerun was not started: " + detail);
       }
     }
-  }, [selectedDate, fetchPipelineData, fetchMasterframeData, buildQueryString]);
+  }, [selectedDate, fetchPipelineData, fetchMasterframeData, buildQueryString, sessionEnded, refreshSession]);
 
   // Columns definition (shared for both tables)
   const masterframeColumns = useMemo(
@@ -931,14 +940,16 @@ const PipelineTable = ({ initialDate }) => {
             <button className="icon-btn" title="Comments" onClick={() => handleCommentClick(row.original, true)}>
               <CommentIcon fontSize="small" />
             </button>
-            <button className="icon-btn" title="Rerun" onClick={() => handleRerun(row.original, true)}>
-              <RefreshIcon fontSize="small" />
-            </button>
+            {isOperator && (
+              <button className="icon-btn" title="Rerun" onClick={() => handleRerun(row.original, true)}>
+                <RefreshIcon fontSize="small" />
+              </button>
+            )}
           </div>
         ),
       },
     ],
-    [handleContentClick, handleImageClick, handleCommentClick, handleRerun, handleMasterframeButtonClick, filterLayout.orderIndex]
+    [handleContentClick, handleImageClick, handleCommentClick, handleRerun, handleMasterframeButtonClick, filterLayout.orderIndex, isOperator]
   );
 
   // Only one expanded object at a time (accordion)
@@ -1148,7 +1159,7 @@ const PipelineTable = ({ initialDate }) => {
                     onContentClick={handleContentClick}
                     onCommentClick={handleCommentClick}
                     onImageClick={handleImageClick}
-                    onRerun={handleRerun}
+                    onRerun={isOperator ? handleRerun : null}
                   />
                 ))}
               </tbody>
@@ -1185,42 +1196,27 @@ const PipelineTable = ({ initialDate }) => {
               ) : (
                 <p className="no-comments">No comments yet</p>
               )}
-              <div className="add-comment-section">
-                <input
-                  type="text"
-                  value={commentAuthor}
-                  onChange={(e) => setCommentAuthor(e.target.value)}
-                  placeholder="Your name"
-                  className="author-input"
-                />
-                <textarea
-                  value={newComment}
-                  onChange={(e) => setNewComment(e.target.value)}
-                  placeholder="Add a comment..."
-                  className="comment-input"
-                />
-                <button
-                  onClick={() => handleAddComment(popupContent.rowData)}
-                  className="add-comment-btn"
-                  disabled={!commentAuthor.trim() || !newComment.trim()}
-                >
-                  Post Comment
-                </button>
-              </div>
+              {isMember && (
+                <div className="add-comment-section">
+                  <textarea
+                    value={newComment}
+                    onChange={(e) => setNewComment(e.target.value)}
+                    placeholder="Add a comment..."
+                    className="comment-input"
+                  />
+                  <button
+                    onClick={() => handleAddComment(popupContent.rowData)}
+                    className="add-comment-btn"
+                    disabled={!newComment.trim()}
+                  >
+                    Post Comment
+                  </button>
+                </div>
+              )}
             </div>
           </>
         ) : null}
       </Popup>
-      <PasswordForm
-        open={commentLoginRow !== null}
-        onPasswordSubmit={() => {
-          const row = commentLoginRow;
-          setCommentLoginRow(null);
-          handleAddComment(row);
-        }}
-        onCancel={() => setCommentLoginRow(null)}
-        description="Please enter the password to post a comment."
-      />
     </div>
   );
 };

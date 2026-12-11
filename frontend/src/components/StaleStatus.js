@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { baseurl } from '../config';
-import PasswordForm from './PasswordForm';
+import { ROLE_REFUSED, useSession } from '../session';
 import StalePlan, { planOutcome } from './StalePlan';
 import { formatDuration, formatUtc, formatWait, OLD_SNAPSHOT_SECONDS, secondsSince } from './staleFormat';
 
@@ -80,12 +80,6 @@ function StatusSentence({ status, plan }) {
   );
 }
 
-/** A sweep that ended ok can still name units whose plan refresh raised. */
-function unitErrors(status) {
-  const run = status.run || {};
-  return status.state !== 'running' && run.status === 'ok' && run.message ? run.message : null;
-}
-
 function disabledReason(status) {
   if (status.state === 'running') return 'A sweep is running.';
   if (status.request_pending) return 'A sweep has been requested; it starts within a few minutes.';
@@ -111,8 +105,7 @@ function refusal(response) {
 
 /** Status line and the "Refresh now" request to the sweep service. */
 function StaleStatus({ status, onRequested }) {
-  const [isUnlocked, setIsUnlocked] = useState(false);
-  const [isPasswordFormOpen, setIsPasswordFormOpen] = useState(false);
+  const { isOperator, sessionEnded, refresh: refreshSession } = useSession();
   const [notice, setNotice] = useState(null);
   const [planShown, setPlanShown] = useState(null);
 
@@ -135,32 +128,23 @@ function StaleStatus({ status, onRequested }) {
     } catch (err) {
       const code = err.response?.status;
       if (code === 401) {
-        setIsUnlocked(false);
-        setNotice('Your session has expired. Press "Refresh now" again to enter the password.');
+        sessionEnded();
+      } else if (code === 403) {
+        setNotice(ROLE_REFUSED);
+        refreshSession();
       } else {
         setNotice(refusal(err.response) || `The request failed: ${err.response?.data?.error || err.message}`);
       }
       onRequested();
     }
-  }, [onRequested]);
+  }, [onRequested, sessionEnded, refreshSession]);
 
   const handleRefreshClick = useCallback(() => {
     setNotice(null);
-    if (isUnlocked) {
-      requestSweep();
-    } else {
-      setIsPasswordFormOpen(true);
-    }
-  }, [isUnlocked, requestSweep]);
-
-  const handlePasswordSubmit = useCallback(() => {
-    setIsPasswordFormOpen(false);
-    setIsUnlocked(true); // PasswordForm only calls this after a 200 from the server
     requestSweep();
   }, [requestSweep]);
 
   const reason = disabledReason(status);
-  const errors = unitErrors(status);
   const dryRun = Boolean(status.snapshot?.sweep?.dry_run);
   const outcome = status.snapshot ? planOutcome(status.plan, dryRun) : null;
   const planOpen = planShown ?? outcome?.open;
@@ -183,30 +167,22 @@ function StaleStatus({ status, onRequested }) {
   return (
     <section className="stale-section stale-status" aria-label="Sweep status">
       <StatusSentence status={status} plan={planClause} />
-      <div className="stale-refresh">
-        <button
-          type="button"
-          className="stale-refresh-btn"
-          onClick={handleRefreshClick}
-          disabled={Boolean(reason)}
-          aria-describedby={reason ? 'stale-refresh-reason' : undefined}
-        >
-          <RefreshIcon fontSize="small" /> Refresh now
-        </button>
-        {reason && <span id="stale-refresh-reason" className="stale-muted">{reason}</span>}
-      </div>
-      {planOpen && <StalePlan plan={status.plan} dryRun={dryRun} />}
-      {errors && (
-        <p className="stale-warning">Some units could not be refreshed: {errors}. Their cells above give the full text.</p>
+      {isOperator && (
+        <div className="stale-refresh">
+          <button
+            type="button"
+            className="stale-refresh-btn"
+            onClick={handleRefreshClick}
+            disabled={Boolean(reason)}
+            aria-describedby={reason ? 'stale-refresh-reason' : undefined}
+          >
+            <RefreshIcon fontSize="small" /> Refresh now
+          </button>
+          {reason && <span id="stale-refresh-reason" className="stale-muted">{reason}</span>}
+        </div>
       )}
+      {planOpen && <StalePlan plan={status.plan} dryRun={dryRun} />}
       {notice && <p className="stale-notice" role="status">{notice}</p>}
-      <PasswordForm
-        open={isPasswordFormOpen}
-        onPasswordSubmit={handlePasswordSubmit}
-        onCancel={() => setIsPasswordFormOpen(false)}
-        title="Request a sweep"
-        description="Please enter the password to ask the sweep service for a new sweep."
-      />
     </section>
   );
 }

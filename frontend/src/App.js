@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useCallback, useState } from 'react';
 
 import Dashboard from './components/Dashboard';
 import ErrorBoundary from './components/ErrorBoundary';
+import LoginControl from './components/LoginControl';
+import { useSession } from './session';
 
 import './App.css';
 
@@ -66,6 +68,9 @@ function TabFallback() {
 function App() {
     const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'queue', 'pipeline', 'qa', or 'stale'
     const [selectedDate, setSelectedDate] = useState(null);
+    const { isMember } = useSession();
+    // The Stale tab is for members; without that role its place falls back to Overview.
+    const tab = activeTab === 'stale' && !isMember ? 'overview' : activeTab;
 
     const handlePlotClick = useCallback((date) => {
         // Format date as YYYY-MM-DD
@@ -91,6 +96,7 @@ function App() {
             <>
                 <header>
                     <h1>7DT Reduction Pipeline</h1>
+                    <LoginControl />
                 </header>
 
 
@@ -99,7 +105,7 @@ function App() {
                 {/* Tab Navigation */}
                 <div className="tab-navigation">
                     <button
-                        className={`tab-button ${activeTab === 'overview' ? 'active' : ''}`}
+                        className={`tab-button ${tab === 'overview' ? 'active' : ''}`}
                         onClick={() => setActiveTab('overview')}
                         onMouseEnter={() => preloadTab('overview')}
                         onFocus={() => preloadTab('overview')}
@@ -107,7 +113,7 @@ function App() {
                         Overview
                     </button>
                     <button
-                        className={`tab-button ${activeTab === 'queue' ? 'active' : ''}`}
+                        className={`tab-button ${tab === 'queue' ? 'active' : ''}`}
                         onClick={() => setActiveTab('queue')}
                         onMouseEnter={() => preloadTab('queue')}
                         onFocus={() => preloadTab('queue')}
@@ -115,7 +121,7 @@ function App() {
                         Queue
                     </button>
                     <button
-                        className={`tab-button ${activeTab === 'pipeline' ? 'active' : ''}`}
+                        className={`tab-button ${tab === 'pipeline' ? 'active' : ''}`}
                         onClick={() => setActiveTab('pipeline')}
                         onMouseEnter={() => preloadTab('pipeline')}
                         onFocus={() => preloadTab('pipeline')}
@@ -123,32 +129,34 @@ function App() {
                         Pipeline
                     </button>
                     <button
-                        className={`tab-button ${activeTab === 'qa' ? 'active' : ''}`}
+                        className={`tab-button ${tab === 'qa' ? 'active' : ''}`}
                         onClick={() => setActiveTab('qa')}
                         onMouseEnter={() => preloadTab('qa')}
                         onFocus={() => preloadTab('qa')}
                     >
                         QA
                     </button>
-                    <button
-                        className={`tab-button ${activeTab === 'stale' ? 'active' : ''}`}
-                        onClick={() => setActiveTab('stale')}
-                        onMouseEnter={() => preloadTab('stale')}
-                        onFocus={() => preloadTab('stale')}
-                    >
-                        Stale
-                    </button>
+                    {isMember && (
+                        <button
+                            className={`tab-button ${tab === 'stale' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('stale')}
+                            onMouseEnter={() => preloadTab('stale')}
+                            onFocus={() => preloadTab('stale')}
+                        >
+                            Stale
+                        </button>
+                    )}
                 </div>
 
                 {/* Tab Content */}
                 <div className="tab-content">
-                    <ErrorBoundary label={TAB_LABELS[activeTab]} resetKey={activeTab}>
+                    <ErrorBoundary label={TAB_LABELS[tab]} resetKey={tab}>
                         <Suspense fallback={<TabFallback />}>
-                            {activeTab === 'overview' && <Overview onPlotClick={handlePlotClick} /> }
-                            {activeTab === 'queue' && <Queue />}
-                            {activeTab === 'pipeline' && <PipelineTable initialDate={selectedDate} />}
-                            {activeTab === 'qa' && <QA />}
-                            {activeTab === 'stale' && <Stale />}
+                            {tab === 'overview' && <Overview onPlotClick={handlePlotClick} /> }
+                            {tab === 'queue' && <Queue />}
+                            {tab === 'pipeline' && <PipelineTable initialDate={selectedDate} />}
+                            {tab === 'qa' && <QA />}
+                            {tab === 'stale' && <Stale />}
                         </Suspense>
                     </ErrorBoundary>
                 </div>

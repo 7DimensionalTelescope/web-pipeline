@@ -15,7 +15,7 @@ import ImageIcon from '@mui/icons-material/Image';
 import ArchiveIcon from '@mui/icons-material/Archive';
 import DeleteIcon from '@mui/icons-material/Delete';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import PasswordForm from './PasswordForm';
+import { ROLE_REFUSED, useSession } from '../session';
 
 /* ---------------------------------------------------------------------------
  * Scale
@@ -328,14 +328,10 @@ const Queue = () => {
   ]);
   const [showLoading, setShowLoading] = useState(true);
   const [popupContent, setPopupContent] = useState(null);
-  const [isPasswordFormOpen, setIsPasswordFormOpen] = useState(false);
-  const [pendingAction, setPendingAction] = useState(null);
   const [page, setPage] = useState(0);
   // Whole-table aggregates from the API envelope; null against a pre-pagination backend.
   const [serverStats, setServerStats] = useState(null);
-  // Mirrors "we hold a server session". The cookie is HttpOnly so we cannot
-  // read it; a 401 from any action resets this.
-  const [isUnlocked, setIsUnlocked] = useState(false);
+  const { isOperator, sessionEnded, refresh: refreshSession } = useSession();
   const [configNameFilter, setConfigNameFilter] = useState("");
   // The input stays controlled and instant; re-filtering 162k rows happens at
   // the lower priority React gives a deferred value, so typing never waits for
@@ -626,13 +622,13 @@ const Queue = () => {
     }
   }, []);
 
-  // These three endpoints now require a server-side session (the password
-  // check used to be client-side only, so anyone could curl them). The session
-  // cookie is HttpOnly, so the UI cannot inspect it - it learns the session has
-  // expired from a 401 and re-prompts.
-  const runTaskAction = useCallback(async (verb, path, index) => {
+  // These three endpoints require an operator's session on the server. The
+  // session cookie is HttpOnly, so the UI cannot inspect it - it learns the
+  // session has ended from a 401 and opens the login form.
+  const runTaskAction = useCallback(async (verb, path, row, question) => {
+    if (!window.confirm(question)) return false;
     try {
-      await axios.post(`${baseurl}${path}?index=${encodeURIComponent(index)}`, null, {
+      await axios.post(`${baseurl}${path}?index=${encodeURIComponent(row.index)}`, null, {
         withCredentials: true,
       });
       fetchQueueData(true);
@@ -640,53 +636,28 @@ const Queue = () => {
     } catch (err) {
       console.error(`Error calling ${path}:`, err);
       if (err.response?.status === 401) {
-        setIsUnlocked(false); // session gone - make the next action re-prompt
-        alert(`Your session has expired. Please enter the password again to ${verb} this task.`);
+        sessionEnded();
+      } else if (err.response?.status === 403) {
+        alert(ROLE_REFUSED);
+        refreshSession();
       } else {
         alert(`Failed to ${verb} task: ${err.response?.data?.error || err.message}`);
       }
       return false;
     }
-  }, [fetchQueueData]);
+  }, [fetchQueueData, sessionEnded, refreshSession]);
 
   const handleStashClick = useCallback(
-    (index) => runTaskAction('stash', '/stash-task', index), [runTaskAction]);
+    (row) => runTaskAction('stash', '/stash-task', row,
+      `Are you sure you want to stash ${row.config}?`), [runTaskAction]);
 
   const handleRemoveClick = useCallback(
-    (index) => runTaskAction('remove', '/remove-task', index), [runTaskAction]);
+    (row) => runTaskAction('remove', '/remove-task', row,
+      `Are you sure you want to remove ${row.config} from the queue?`), [runTaskAction]);
 
   const handleRerunClick = useCallback(
-    (index) => runTaskAction('rerun', '/rerun-task', index), [runTaskAction]);
-
-  const requestPasswordForAction = useCallback((action) => {
-    // Already holding a valid session: go straight through. If it has expired
-    // server-side, runTaskAction's 401 branch clears isUnlocked and the next
-    // attempt prompts again.
-    if (isUnlocked) {
-      action();
-      return;
-    }
-    setPendingAction(() => action);
-    setIsPasswordFormOpen(true);
-  }, [isUnlocked]);
-
-  const handlePasswordSubmit = useCallback(async () => {
-    setIsPasswordFormOpen(false);
-    setIsUnlocked(true); // PasswordForm only calls this after a 200 from the server
-
-    if (!pendingAction) {
-      return;
-    }
-
-    const actionToRun = pendingAction;
-    setPendingAction(null);
-    await actionToRun();
-  }, [pendingAction]);
-
-  const handlePasswordCancel = useCallback(() => {
-    setIsPasswordFormOpen(false);
-    setPendingAction(null);
-  }, []);
+    (row) => runTaskAction('rerun', '/rerun-task', row,
+      `Are you sure you want to rerun ${row.config}?`), [runTaskAction]);
 
   // Columns definition
   const columns = useMemo(
@@ -882,33 +853,37 @@ const Queue = () => {
               >
                 <BugReportIcon fontSize="small" />
               </button>
-              <button
-                className="icon-btn"
-                title="Stash"
-                onClick={() => requestPasswordForAction(() => handleStashClick(row.original.index))}
-              >
-                <ArchiveIcon fontSize="small" />
-              </button>
-              <button
-                className="icon-btn"
-                title="Remove"
-                onClick={() => requestPasswordForAction(() => handleRemoveClick(row.original.index))}
-              >
-                <DeleteIcon fontSize="small" />
-              </button>
-              <button
-                className="icon-btn"
-                title="Rerun"
-                onClick={() => requestPasswordForAction(() => handleRerunClick(row.original.index))}
-              >
-                <RefreshIcon fontSize="small" />
-              </button>
+              {isOperator && (
+                <>
+                  <button
+                    className="icon-btn"
+                    title="Stash"
+                    onClick={() => handleStashClick(row.original)}
+                  >
+                    <ArchiveIcon fontSize="small" />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="Remove"
+                    onClick={() => handleRemoveClick(row.original)}
+                  >
+                    <DeleteIcon fontSize="small" />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    title="Rerun"
+                    onClick={() => handleRerunClick(row.original)}
+                  >
+                    <RefreshIcon fontSize="small" />
+                  </button>
+                </>
+              )}
             </div>
           );
         },
       },
     ],
-    [handleContentClick, handleImageClick, handleStashClick, handleRemoveClick, handleRerunClick, requestPasswordForAction]
+    [handleContentClick, handleImageClick, handleStashClick, handleRemoveClick, handleRerunClick, isOperator]
   );
 
 
@@ -1247,13 +1222,6 @@ const Queue = () => {
         content={popupContent}
         onClose={closePopup}
         onImageClick={handleSingleImageClick}
-      />
-      <PasswordForm
-        open={isPasswordFormOpen}
-        onPasswordSubmit={handlePasswordSubmit}
-        onCancel={handlePasswordCancel}
-        title="Action Confirmation"
-        description="Please enter the password to continue this action."
       />
     </div>
   );

@@ -17,6 +17,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import axios from 'axios';
 import Stale from './Stale';
 import { formatUtc } from './staleFormat';
+import { ROLE_REFUSED } from '../session';
+import { signedIn, withSession } from '../testSession';
 
 jest.mock('axios', () => ({
   __esModule: true,
@@ -136,9 +138,9 @@ async function flush(ms = 30) {
   });
 }
 
-async function renderStale(status) {
+async function renderStale(status, session = signedIn('operator')) {
   respondWith(status);
-  render(<Stale />);
+  render(withSession(session, <Stale />));
   await waitFor(() => expect(callsTo('/stale/status').length).toBeGreaterThan(0));
   await flush();
 }
@@ -263,7 +265,10 @@ describe('Stale tab', () => {
   test('a unit whose refresh raised: the clause names it with its message, and the grid opens', async () => {
     const units = UNITS.map((u) => (u.unit === '7DT02'
       ? { ...u, last_refresh: { ...u.last_refresh, message: 'ValueError: no flat for m400' } } : u));
-    await renderStale({ ...IDLE_OK, plan: { ...IDLE_OK.plan, units } });
+    await renderStale({
+      ...IDLE_OK, plan: { ...IDLE_OK.plan, units },
+      run: { state: 'idle', status: 'ok', message: 'refresh_plan 7DT02: ValueError: no flat for m400' },
+    });
     expect(statusLine()).toMatch(new RegExp('Masterframe plans: 1 of 3 still stale after the sweep; '
       + '7DT02 refresh failed: ValueError: no flat for m400; the last refresh of 7DT01 wrote nothing\\.'));
     const cells = screen.getAllByRole('listitem');
@@ -271,6 +276,7 @@ describe('Stale tab', () => {
     expect(cells[1]).toHaveClass('is-error');
     expect(within(cells[0]).getByText(/Last refresh: inputs moved/)).toBeInTheDocument();
     expect(cells[0]).not.toHaveClass('is-error');
+    expect(screen.queryByText(/could not be refreshed/)).toBeNull();
   });
 
   test('a click on a header sorts on the server', async () => {
@@ -400,10 +406,10 @@ describe('Stale tab', () => {
     expect(screen.getByRole('button', { name: /refresh now/i })).toBeEnabled();
   });
 
-  test('ok with unit errors: a warning names them', async () => {
+  test('ok with a message: the status line says OK, with no separate warning line', async () => {
     await renderStale({ ...IDLE_OK, run: { state: 'idle', status: 'ok', message: 'refresh_plan 7DT03: ValueError' } });
     expect(screen.getByText('OK')).toBeInTheDocument();
-    expect(screen.getByText(/Some units could not be refreshed: refresh_plan 7DT03: ValueError/)).toBeInTheDocument();
+    expect(screen.queryByText(/could not be refreshed/)).toBeNull();
   });
 
   test('an old snapshot is not OK: the service may be stopped', async () => {
@@ -433,6 +439,7 @@ describe('Stale tab', () => {
     });
     expect(screen.getByText('Failed')).toBeInTheDocument();
     expect(screen.getByText(/OperationalError: database is locked/)).toBeInTheDocument();
+    expect(screen.queryByText(/could not be refreshed/)).toBeNull();
     expect(statusLine()).toMatch(new RegExp(`from the sweep that ended ${formatUtc(SWEEP.ended_at)} \\(12 min ago\\)`));
   });
 
@@ -516,45 +523,71 @@ describe('Stale tab', () => {
     expect(lines[1].data.datasets[0].data.map((p) => p.y)).toEqual([340, 0]);
   });
 
-  test('Refresh now asks for the password, then posts the request', async () => {
-    axios.post.mockImplementation((url) => (String(url).endsWith('/validate-password')
-      ? Promise.resolve({ data: { valid: true } })
-      : Promise.resolve({ status: 202, data: {} })));
+  test('Refresh now posts the request without a password prompt', async () => {
+    axios.post.mockResolvedValue({ status: 202, data: {} });
     await renderStale(IDLE_OK);
     fireEvent.click(screen.getByRole('button', { name: /refresh now/i }));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText(/password/i), { target: { value: 'pw' } });
-    fireEvent.submit(within(dialog).getByLabelText(/password/i).closest('form'));
     await flush(60);
+    expect(screen.queryByRole('dialog')).toBeNull();
     const posts = axios.post.mock.calls.map(([url]) => String(url));
-    expect(posts).toEqual(['/pipeline/api/validate-password', '/pipeline/api/stale/refresh']);
+    expect(posts).toEqual(['/pipeline/api/stale/refresh']);
   });
 
+  test('a member sees the status but no Refresh now', async () => {
+    await renderStale(IDLE_OK, signedIn('member'));
+    expect(statusLine()).toMatch(/last sweep ended/i);
+    expect(screen.queryByRole('button', { name: /refresh now/i })).toBeNull();
+  });
+
+  test('a 401 on Refresh now ends the session, which opens the login form', async () => {
+    axios.post.mockRejectedValue({ response: { status: 401, data: {} } });
+    const session = signedIn('operator');
+    await renderStale(IDLE_OK, session);
+    fireEvent.click(screen.getByRole('button', { name: /refresh now/i }));
+    await flush(60);
+    expect(session.sessionEnded).toHaveBeenCalledTimes(1);
+  });
+
+  test('a 403 on Refresh now says the role does not allow it and reads the session again', async () => {
+    axios.post.mockRejectedValue({ response: { status: 403, data: {} } });
+    const session = signedIn('operator');
+    await renderStale(IDLE_OK, session);
+    fireEvent.click(screen.getByRole('button', { name: /refresh now/i }));
+    await flush(60);
+    expect(screen.getByRole('status')).toHaveTextContent(ROLE_REFUSED);
+    expect(session.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['/stale/status', '/stale/summary', '/stale/configs'])(
+    'a 401 on %s ends the session and shows no load error', async (path) => {
+      respondWith(IDLE_OK);
+      const answer = axios.get.getMockImplementation();
+      axios.get.mockImplementation((url) => (String(url).endsWith(path)
+        ? Promise.reject({ response: { status: 401, data: { error: 'Log in to do this.' } } })
+        : answer(url)));
+      const session = signedIn('member');
+      render(withSession(session, <Stale />));
+      await flush(60);
+      expect(session.sessionEnded).toHaveBeenCalled();
+      expect(screen.queryByText(/Failed to load|Log in to do this/)).toBeNull();
+    });
+
   test('after a 202 the button says a sweep was requested, and no notice repeats it', async () => {
-    axios.post.mockImplementation((url) => {
-      if (String(url).endsWith('/validate-password')) return Promise.resolve({ data: { valid: true } });
+    axios.post.mockImplementation(() => {
       statusPayload = { ...IDLE_OK, can_request: false, request_pending: true };
       return Promise.resolve({ status: 202, data: {} });
     });
     await renderStale(IDLE_OK);
     fireEvent.click(screen.getByRole('button', { name: /refresh now/i }));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText(/password/i), { target: { value: 'pw' } });
-    fireEvent.submit(within(dialog).getByLabelText(/password/i).closest('form'));
     await flush(60);
     await waitFor(() => expect(screen.getByText(/a sweep has been requested/i)).toBeInTheDocument());
     expect(document.querySelector('.stale-notice')).toBeNull();
   });
 
   test('a refusal notice goes once the status changes', async () => {
-    axios.post.mockImplementation((url) => (String(url).endsWith('/validate-password')
-      ? Promise.resolve({ data: { valid: true } })
-      : Promise.reject({ response: { status: 409, data: {} } })));
+    axios.post.mockRejectedValue({ response: { status: 409, data: {} } });
     await renderStale(IDLE_OK);
     fireEvent.click(screen.getByRole('button', { name: /refresh now/i }));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText(/password/i), { target: { value: 'pw' } });
-    fireEvent.submit(within(dialog).getByLabelText(/password/i).closest('form'));
     await flush(60);
     expect(document.querySelector('.stale-notice')).toHaveTextContent('A sweep is already running or requested.');
     statusPayload = { ...IDLE_OK, snapshot: { ...IDLE_OK.snapshot, sweep: { ...SWEEP, id: 8 } } };
@@ -563,14 +596,9 @@ describe('Stale tab', () => {
   });
 
   test('a refused request says why', async () => {
-    axios.post.mockImplementation((url) => (String(url).endsWith('/validate-password')
-      ? Promise.resolve({ data: { valid: true } })
-      : Promise.reject({ response: { status: 429, data: { retry_after: 300 } } })));
+    axios.post.mockRejectedValue({ response: { status: 429, data: { retry_after: 300 } } });
     await renderStale(IDLE_OK);
     fireEvent.click(screen.getByRole('button', { name: /refresh now/i }));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText(/password/i), { target: { value: 'pw' } });
-    fireEvent.submit(within(dialog).getByLabelText(/password/i).closest('form'));
     await flush(60);
     await waitFor(() => expect(screen.getByRole('status'))
       .toHaveTextContent('The last sweep is too recent; try again in 5 min.'));
