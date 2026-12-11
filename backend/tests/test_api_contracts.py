@@ -146,7 +146,7 @@ def test_plot_groups_into_box_stats_for_wide_date_ranges(client, monkeypatch):
     assert payload["min"] == 1.0
     assert payload["median"] == 3.0
     assert payload["max"] == 5.0
-    assert calls == [("seeing", "single", "2025-01-01", "2025-03-01")]
+    assert calls == [("seeing", "single", "2025-01-01", "2025-03-02")]
 
 
 def test_plot_refuses_non_aggregatable_params_over_wide_ranges(client, fake_db):
@@ -224,6 +224,11 @@ def test_status_endpoints_turn_a_null_db_result_into_an_empty_list(
     client, patch_get_db, endpoint
 ):
     class DB:
+        class process_status:
+            @staticmethod
+            def read_data_by_params(**kwargs):
+                return None
+
         def get_process_status(self, date, **kwargs):
             return None
 
@@ -235,25 +240,40 @@ def test_status_endpoints_turn_a_null_db_result_into_an_empty_list(
 
 
 @pytest.mark.parametrize("endpoint", ["/api/pipeline-status", "/api/masterframe-status"])
-def test_status_endpoints_survive_a_database_error(client, patch_get_db, endpoint):
+def test_status_endpoints_report_a_database_error(client, patch_get_db, endpoint):
+    """A database failure is a 503 with an error, not an empty night (known-07)."""
+
     class DB:
+        class process_status:
+            @staticmethod
+            def read_data_by_params(**kwargs):
+                raise RuntimeError("connection refused")
+
         def get_process_status(self, date, **kwargs):
-            raise RuntimeError("connection pool exhausted")
+            raise RuntimeError("connection refused")
 
     patch_get_db(DB())
 
     resp = client.get(endpoint + "?date=2025-01-01")
-    assert resp.status_code == 200
-    assert resp.get_json() == []
+    assert resp.status_code == 503
+    body = resp.get_json()
+    assert body["error"]
+    assert "connection refused" not in body["error"]
 
 
-def test_pipeline_status_asks_for_science_and_masterframe_for_preprocess(
-    client, fake_db
-):
-    client.get("/api/pipeline-status?date=2025-01-01")
+def test_masterframe_status_asks_for_preprocess(client, patch_get_db):
+    calls = []
+
+    class DB:
+        class process_status:
+            @staticmethod
+            def read_data_by_params(**kwargs):
+                calls.append(kwargs)
+                return None
+
+    patch_get_db(DB())
     client.get("/api/masterframe-status?date=2025-01-01")
-    config_types = [kwargs.get("config_type") for _, _, kwargs in fake_db.calls]
-    assert config_types == ["science", "preprocess"]
+    assert [kwargs.get("config_type") for kwargs in calls] == ["preprocess"]
 
 
 # ---------------------------------------------------------------------------
@@ -337,16 +357,11 @@ def test_missing_file_path_is_a_400(client, endpoint):
     assert "file_path" in resp.get_json()["error"]
 
 
-def test_comments_post_rejects_a_body_with_missing_fields(auth_client, tmp_path, monkeypatch):
+def test_comments_post_rejects_a_body_with_missing_fields(auth_client, tmp_path, pipeline_root):
     """Field validation must happen even for an allowed path."""
-    from app import utils
-
     root = tmp_path / "processed"
     (root / "2025-01-01").mkdir(parents=True)
     (root / "2025-01-01" / "comments.yml").write_text("")
-    monkeypatch.setattr(utils, "DATA_ROOTS", [str(root) + "/"])
-    monkeypatch.setattr(utils, "MASTERFRAME_ROOTS", [])
-    monkeypatch.setattr(utils, "ALLOWED_READ_ROOTS", [str(root) + "/"])
 
     resp = auth_client.post(
         "/api/comments",

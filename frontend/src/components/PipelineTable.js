@@ -3,7 +3,7 @@ import { useReactTable, getCoreRowModel, getSortedRowModel, flexRender } from "@
 import { format, isValid } from "date-fns";
 import axios from "axios";
 import { baseurl } from '../config';
-import Popup from './Popup';
+import Popup, { imagesPayload } from './Popup';
 import PasswordForm from './PasswordForm';
 import { getProgressColor } from './statusColors';
 import "../styles/PipelineTable.css";
@@ -598,13 +598,17 @@ const PipelineTable = ({ initialDate }) => {
     let filePath = '';
     
     if (dtype === 'config') {
-      filePath = row.config_file || 'Config file not available';
+      filePath = row.config_file;
     } else if (dtype === 'log') {
-      filePath = row.log_file || 'Log file not available';
+      filePath = row.log_file;
     } else if (dtype === 'debug') {
-      filePath = row.debug_log_file || 'Debug file not available';
+      filePath = row.debug_log_file;
     } else if (dtype === 'comments') {
-      filePath = row.comments_file || 'Comments file not available';
+      filePath = row.comments_file;
+    }
+    if (!filePath) {
+      setPopupContent(`No ${dtype} file is recorded for this row`);
+      return;
     }
     
     // Fetch file content from backend
@@ -628,29 +632,26 @@ const PipelineTable = ({ initialDate }) => {
       });
   }, []);
 
-  const handleImageClick = useCallback(async (row, masterframe = false) => {
+  const handleImageClick = useCallback(async (row) => {
+    if (!row.image_config) {
+      setPopupContent(imagesPayload(row, { reason: "no config file is recorded for this row" }));
+      return;
+    }
     try {
-      const response = await axios.get(baseurl+`/images?${buildQueryString(row, { masterframe })}`);
-      if (!response.data.success) {
-        console.error('Error fetching images:', response.data.error);
-        setPopupContent(<pre>{response.data.error}</pre>);
-        return;
-      }
-      setPopupContent({
-        type: 'images',
-        rowData: row,
-        content: response.data.images || [],
-        names: response.data.names
-      });
+      const response = await axios.get(baseurl + `/images?config=${encodeURIComponent(row.image_config)}`);
+      setPopupContent(imagesPayload(row, response.data));
     } catch (err) {
       console.error('Error fetching images:', err);
-      setPopupContent({ type: 'error', content: 'Failed to load images' });
+      const data = err.response?.data;
+      setPopupContent(data?.reason || data?.error
+        ? imagesPayload(row, data)
+        : { type: 'error', content: 'Failed to load images' });
     }
-  }, [buildQueryString]);
+  }, []);
 
-  const handleMasterframeButtonClick = useCallback(async (row, dtype, target, masterframe = true) => {
+  const handleMasterframeButtonClick = useCallback(async (row, dtype, target) => {
     try {
-      const queryString = buildQueryString(row, { dtype, target, masterframe });
+      const queryString = new URLSearchParams({ config: row.image_config, dtype, target }).toString();
       const response = await axios.get(baseurl+`/image?${queryString}`, {
         responseType: 'blob'  // Set the responseType to 'blob' to handle image data
       });
@@ -659,8 +660,15 @@ const PipelineTable = ({ initialDate }) => {
       window.open(imageUrl, '_blank');
     } catch (err) {
       console.error('Error fetching image:', err);
+      let data = null;
+      try {
+        data = JSON.parse(await err.response.data.text());
+      } catch (parseErr) {
+        // no JSON body: a network error or a proxy page
+      }
+      setPopupContent(imagesPayload(row, data || { error: 'Failed to load the image' }));
     }
-  }, [buildQueryString]);
+  }, []);
 
   const handleSingleImageClick = useCallback(async (filename) => {
     try {
@@ -681,11 +689,18 @@ const PipelineTable = ({ initialDate }) => {
       let commentsFilePath = row.comments_file || '';
       
       const response = await axios.get(baseurl + `/comments?file_path=${encodeURIComponent(commentsFilePath)}`);
+      const comments = response.data.comments || [];
       setPopupContent({
         type: 'comments',
         rowData: row,
-        content: response.data.comments || []
+        content: comments
       });
+      if ((row.comments || 0) !== comments.length) {
+        const recount = (rows) =>
+          rows.map((r) => (r.__key === row.__key ? { ...r, comments: comments.length } : r));
+        setPipelineData(recount);
+        setMasterframeData(recount);
+      }
     } catch (err) {
       console.error("Error fetching comments:", err);
       setPopupContent({ type: 'comments', rowData: row, content: [] });

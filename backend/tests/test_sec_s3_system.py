@@ -13,14 +13,13 @@ import subprocess
 
 import pytest
 
-from app import utils
 from app.blueprints import system
 
 SECRET = "SDT_SECRET_KEY=hunter2"
 
 
 @pytest.fixture()
-def logdir(tmp_path, monkeypatch):
+def logdir(tmp_path, pipeline_root):
     log = tmp_path / "log"
     log.mkdir()
     outside = tmp_path / "outside"
@@ -30,7 +29,6 @@ def logdir(tmp_path, monkeypatch):
     real = log / "2026-12-08_17-23-46_monitor_1.log"
     real.write_text("real monitor line\n")
     os.utime(real, (1_000_000, 1_000_000))  # older than the planted link's target
-    monkeypatch.setattr(utils, "ALLOWED_READ_ROOTS", [str(log) + os.sep])
     return {"log": log, "secret": secret, "real": real}
 
 
@@ -51,7 +49,7 @@ def test_pipeline_log_does_not_follow_a_symlink_swapped_in_after_the_check(clien
     link = logdir["log"] / "z_monitor_1"
     link.symlink_to(logdir["secret"])
     _glob_returns(monkeypatch, [link])
-    monkeypatch.setattr(system, "resolve_existing_path", lambda p: p)
+    monkeypatch.setattr(system, "resolve_existing_path", lambda p, roots=None: p)
     resp = client.get("/api/pipeline-log")
     assert resp.status_code == 500
     assert SECRET not in resp.get_data(as_text=True)
@@ -73,12 +71,14 @@ def test_pipeline_log_serves_a_bounded_tail(client, logdir, monkeypatch):
 
 
 def test_service_log_serves_a_bounded_tail(client, tmp_path, monkeypatch):
+    from pipeline.const import PIPELINE_TRIGGER_LOG_FILE
+
     log = tmp_path / "pipeline-trigger.log"
     _big_log(log, 500, width=4000)  # 2,000,000 bytes in 500 lines
     real_open = builtins.open
 
     def fake_open(path, mode="r", *args, **kwargs):
-        assert path == "/var/log/pipeline-trigger.log"
+        assert path == PIPELINE_TRIGGER_LOG_FILE
         return real_open(log, mode, *args, **kwargs)
 
     monkeypatch.setattr(system, "open", fake_open, raising=False)

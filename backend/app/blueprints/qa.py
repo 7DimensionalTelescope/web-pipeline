@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from flask import Blueprint, Response, current_app, jsonify, request
 
@@ -202,6 +202,8 @@ def get_plot():
             )
         else:
             # Use regular QA data (v2 pipeline)
+            # The v2 readers compare a timestamp with BETWEEN, so the end must be the next midnight to include dateMax.
+            query_max = (datetime.strptime(date_max, '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d') if date_max else None
             if _should_group(date_min, date_max) and is_groupable_qa_param(param[0]):
                 # Aggregate in Postgres. The Python path below would have to
                 # fetch every matching row to collapse it to the same boxes -
@@ -210,11 +212,11 @@ def get_plot():
                     param[0],
                     image_type=image_type or 'single',
                     date_min=date_min,
-                    date_max=date_max,
+                    date_max=query_max,
                 )
             else:
                 qa_data = common.get_db().get_image_qa(
-                    param, image_type=image_type, date_min=date_min, date_max=date_max
+                    param, image_type=image_type, date_min=date_min, date_max=query_max
                 )
 
                 if image_type == "dark":
@@ -236,28 +238,28 @@ def get_plot():
 @bp.route('/api/qa-config', methods=['GET'])
 def get_qa_config():
     """
-    Get QA reference configuration files (masterframe.json or science.json)
+    Get QA reference configuration files (preprocess.json or science.json)
 
     Query parameter:
-    - type: 'masterframe' or 'science'
+    - type: 'preprocess' or 'science'
 
     Example:
-    GET /api/qa-config?type=masterframe
+    GET /api/qa-config?type=preprocess
     """
     try:
         config_type = request.args.get('type')
 
         if not config_type:
-            return jsonify({'error': 'Missing "type" query parameter (must be "masterframe" or "science")'}), 400
+            return jsonify({'error': 'Missing "type" query parameter (must be "preprocess" or "science")'}), 400
 
-        if config_type not in ['masterframe', 'science']:
-            return jsonify({'error': f'Invalid type "{config_type}". Must be "masterframe" or "science"'}), 400
+        if config_type not in ['preprocess', 'science']:
+            return jsonify({'error': f'Invalid type "{config_type}". Must be "preprocess" or "science"'}), 400
+
+        from pipeline.const import REF_DIR
 
         # Define the file path
-        qa_ref_dir = '/home/7dt/pipeline/ref/qa/'
         filename = f'{config_type}.json'
-        file_path = os.path.join(qa_ref_dir, filename)
-
+        file_path = os.path.join(REF_DIR, 'qa', filename)
 
         # Read the configuration file
         try:

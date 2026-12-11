@@ -12,17 +12,20 @@ const importOverview = () => import('./components/Overview');
 const importQueue = () => import('./components/Queue');
 const importPipelineTable = () => import('./components/PipelineTable');
 const importQA = () => import('./components/QA');
+const importStale = () => import('./components/Stale');
 
 const Overview = lazy(importOverview);
 const Queue = lazy(importQueue);
 const PipelineTable = lazy(importPipelineTable);
 const QA = lazy(importQA);
+const Stale = lazy(importStale);
 
 const TAB_LOADERS = {
     overview: importOverview,
     queue: importQueue,
     pipeline: importPipelineTable,
     qa: importQA,
+    stale: importStale,
 };
 
 const TAB_LABELS = {
@@ -30,6 +33,7 @@ const TAB_LABELS = {
     queue: 'the Queue tab',
     pipeline: 'the Pipeline tab',
     qa: 'the QA tab',
+    stale: 'the Stale tab',
 };
 
 // Warm a chunk ahead of the click. Failures are ignored on purpose: if the
@@ -60,7 +64,7 @@ function TabFallback() {
 }
 
 function App() {
-    const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'queue', 'pipeline', or 'qa'
+    const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'queue', 'pipeline', 'qa', or 'stale'
     const [selectedDate, setSelectedDate] = useState(null);
 
     const handlePlotClick = useCallback((date) => {
@@ -126,6 +130,14 @@ function App() {
                     >
                         QA
                     </button>
+                    <button
+                        className={`tab-button ${activeTab === 'stale' ? 'active' : ''}`}
+                        onClick={() => setActiveTab('stale')}
+                        onMouseEnter={() => preloadTab('stale')}
+                        onFocus={() => preloadTab('stale')}
+                    >
+                        Stale
+                    </button>
                 </div>
 
                 {/* Tab Content */}
@@ -136,6 +148,7 @@ function App() {
                             {activeTab === 'queue' && <Queue />}
                             {activeTab === 'pipeline' && <PipelineTable initialDate={selectedDate} />}
                             {activeTab === 'qa' && <QA />}
+                            {activeTab === 'stale' && <Stale />}
                         </Suspense>
                     </ErrorBoundary>
                 </div>

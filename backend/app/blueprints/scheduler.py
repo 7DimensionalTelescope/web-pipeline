@@ -14,6 +14,7 @@ a caller that only wants totals (the Overview tab) can ask for ``limit=0`` and
 download no rows at all.
 """
 
+import os
 import sqlite3
 import threading
 import time
@@ -21,15 +22,15 @@ from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify, request
 
+from pipeline.const import SCHEDULER_DB_PATH
 from pipeline.services.scheduler import Scheduler
 
 from ..auth import login_required
-from ..utils import read_proc_status
+from ..utils import MissingPipelineCall, path_handler, read_proc_status
 
 bp = Blueprint('scheduler', __name__)
 
-# Module-level so tests can point the endpoint at a temporary database.
-SCHEDULER_DB_PATH = '/var/db/scheduler.db'
+# SCHEDULER_DB_PATH is module-level so tests can point the endpoint at a temporary database.
 
 # Pagination contract. See get_scheduler_data.__doc__ for the full story.
 DEFAULT_LIMIT = 500
@@ -201,21 +202,15 @@ _HOST_SQL = (
 
 
 def _dispatch_clause(values):
-    """Filter on worker host. ``proton`` matches empty/NULL dispatch."""
+    """Filter on worker host. ``proton`` matches empty/NULL dispatch and literal proton."""
     if not values:
         return ' AND 1 = 0', []
     lowered = [v.lower() for v in values]
-    want_local = LOCAL_HOST in lowered
-    named = [v for v in lowered if v != LOCAL_HOST]
-    parts = []
-    params = []
-    if named:
-        placeholders = ','.join('?' * len(named))
-        parts.append(f'LOWER(dispatch) IN ({placeholders})')
-        params.extend(named)
-    if want_local:
+    placeholders = ','.join('?' * len(lowered))
+    parts = [f'LOWER(dispatch) IN ({placeholders})']
+    if LOCAL_HOST in lowered:
         parts.append("(dispatch IS NULL OR dispatch = '')")
-    return ' AND (' + ' OR '.join(parts) + ')', params
+    return ' AND (' + ' OR '.join(parts) + ')', lowered
 
 
 def _build_filters():
@@ -394,13 +389,38 @@ def _refusal(conn, index, verb):
     }), 409
 
 
+def _waits_for(cur, children):
+    """Index, name and status of the rows each of ``children`` waits for: those whose dependent_idx lists it."""
+    if not children:
+        return {}
+    try:
+        cur.execute(
+            'SELECT p."index", p.config, p.status, j.value AS child FROM scheduler p, json_each(p.dependent_idx) j '
+            "WHERE p.dependent_idx IS NOT NULL AND p.dependent_idx != '[]' AND j.value IN ("
+            + ','.join('?' * len(children)) + ') ORDER BY p."index"',
+            children,
+        )
+    except sqlite3.Error:
+        # One malformed dependent_idx anywhere fails json_each; the page still lists its rows.
+        current_app.logger.exception("_waits_for")
+        return {}
+    parents = {}
+    for row in cur.fetchall():
+        parents.setdefault(row['child'], []).append({
+            'index': row['index'],
+            'name': os.path.splitext(os.path.basename(row['config'] or ''))[0],
+            'status': row['status'],
+        })
+    return parents
+
+
 def _status_in(statuses):
     return 'status IN (' + ','.join('?' * len(statuses)) + ')'
 
 
 @bp.route('/api/scheduler', methods=['GET'])
 def get_scheduler_data():
-    """Get a page of the scheduler queue from /var/db/scheduler.db.
+    """Get a page of the scheduler queue from pipeline.const.SCHEDULER_DB_PATH.
 
     Query parameters (all optional):
 
@@ -466,6 +486,9 @@ def get_scheduler_data():
             cur.execute(query, list(params) + [limit, offset])
             rows = cur.fetchall()
 
+        PathHandler = path_handler('log_file') if rows else None
+        waits_for = _waits_for(cur, [row['index'] for row in rows if row['status'] == 'Pending'])
+
         # /proc is only read for the rows actually being returned, and only
         # for rows that could still have a live process. Results are memoised
         # per pid so a pid appearing on several rows costs one read.
@@ -489,6 +512,10 @@ def get_scheduler_data():
                 'state': None,
                 'threads': None,
                 'vmrss_kb': None,
+                'log_file': PathHandler.log_file(row['config']),
+                'debug_log_file': PathHandler.debug_log_file(row['config']),
+                'comments_file': PathHandler.comments_file(row['config']),
+                'waits_for': waits_for.get(row['index'], []),
             }
 
             pid = row['pid']
@@ -529,6 +556,8 @@ def get_scheduler_data():
     except sqlite3.Error:
         current_app.logger.exception("get_scheduler_data")
         return jsonify({'error': 'Database error'}), 500
+    except MissingPipelineCall as e:
+        return jsonify({'success': False, 'error': str(e)}), 503
     except Exception:
         current_app.logger.exception("get_scheduler_data")
         return jsonify({'error': 'Internal error'}), 500

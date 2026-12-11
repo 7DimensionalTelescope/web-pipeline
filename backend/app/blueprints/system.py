@@ -9,7 +9,7 @@ import time
 from flask import Blueprint, current_app, jsonify, request
 
 from .. import metrics_history
-from ..utils import read_monitored_disks, resolve_existing_path
+from ..utils import path_handler, read_monitored_disks, resolve_existing_path
 
 bp = Blueprint('system', __name__)
 
@@ -164,8 +164,9 @@ def _read_tail(file):
 
 @bp.route('/api/service-log')
 def get_service_log():
-    log_file = '/var/log/pipeline-trigger.log'
     try:
+        from pipeline.const import PIPELINE_TRIGGER_LOG_FILE as log_file
+
         with open(log_file, 'rb') as file:
             lines = _read_tail(file).splitlines(keepends=True)
             # Get only the last 1000 lines
@@ -180,9 +181,11 @@ def get_service_log():
 
 @bp.route('/api/pipeline-log')
 def get_pipeline_log():
-    glob_pattern = '/var/log/pipeline/*_monitor_*'
-    # The directory is world-writable: drop links that leave the allowed roots.
-    log_files = [p for p in (resolve_existing_path(f) for f in glob.glob(glob_pattern)) if p]
+    from pipeline.const import PIPELINE_LOG_DIR
+
+    glob_pattern = os.path.join(glob.escape(PIPELINE_LOG_DIR), '*_monitor_*')
+    # The directory is world-writable: drop links that leave it.
+    log_files = [p for p in (resolve_existing_path(f, [PIPELINE_LOG_DIR]) for f in glob.glob(glob_pattern)) if p]
 
     if not log_files:
         return jsonify({'log_data': []})
@@ -217,7 +220,6 @@ def get_instrum_event():
 
     Returns JSON with events containing: unit, date, parts, comment
     """
-    instrum_event_dir = '/home/7dt/pipeline/pipeline/ref/InstrumEvent'
     unit = request.args.get('unit')
 
     def parse_changelog_file(file_path, unit_num):
@@ -253,12 +255,13 @@ def get_instrum_event():
         return events
 
     try:
+        handler = path_handler()()
+        instrum_event_dir = handler.changelog_dir
         all_events = []
 
         if unit:
             # Return only specified unit
-            filename = f'changelog_unit{unit}.txt'
-            file_path = os.path.join(instrum_event_dir, filename)
+            file_path = handler.get_changelog(unit)
 
             if not os.path.exists(file_path):
                 return jsonify({'error': f'Changelog for unit {unit} not found'}), 404

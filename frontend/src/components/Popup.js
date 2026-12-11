@@ -12,7 +12,8 @@ import { baseurl } from "../config";
  * Props:
  *   content      typed payload to render (see renderPayload below):
  *                  - a string             -> log/text view with [ERROR]/[WARNING] highlighting
- *                  - { type: 'images', content: [...], names: [...] } -> image gallery
+ *                  - { type: 'images', content: [...], names: [...] } -> image gallery;
+ *                    with no image: reason, status, waitsFor, figureDir
  *                  - { type: 'error', content: '...' }                -> error text
  *                  - anything else                                    -> rendered verbatim in <pre>
  *   open         optional explicit open flag; defaults to Boolean(content)
@@ -77,6 +78,20 @@ export function renderLogLines(text) {
   return out;
 }
 
+/** Popup payload for an /api/images answer (or its error body) on a row; a Queue row carries waits_for. */
+export function imagesPayload(row, data) {
+  return {
+    type: "images",
+    rowData: row,
+    content: data?.images || [],
+    names: data?.names,
+    reason: data?.reason || data?.error,
+    figureDir: data?.figure_dir,
+    status: row.status,
+    waitsFor: row.waits_for,
+  };
+}
+
 const Popup = ({ content, open, onClose, title = "Images", onImageClick, children }) => {
   const popupRef = useRef(null);
   const isOpen = open === undefined ? Boolean(content) : open;
@@ -116,9 +131,9 @@ const Popup = ({ content, open, onClose, title = "Images", onImageClick, childre
       return (
         <div>
           <h3>{title}</h3>
-          <div className="image-gallery">
-            {images.length > 0 ? (
-              images.map((imageName, index) => {
+          {images.length > 0 ? (
+            <div className="image-gallery">
+              {images.map((imageName, index) => {
                 const label = names[index] || imageName;
                 return (
                   <div key={index} className="image-item">
@@ -132,11 +147,21 @@ const Popup = ({ content, open, onClose, title = "Images", onImageClick, childre
                     />
                   </div>
                 );
-              })
-            ) : (
-              <p className="no-images">No image found</p>
-            )}
-          </div>
+              })}
+            </div>
+          ) : (
+            <div className="no-images">
+              <p>No images: {content.reason || "none found"}</p>
+              {content.status && <p>Status: {content.status}</p>}
+              {content.waitsFor?.length > 0 && (
+                <p>
+                  Waits for:{" "}
+                  {content.waitsFor.map((w) => `${w.name} (${w.status})`).join(", ")}
+                </p>
+              )}
+              {content.figureDir && <p>Figure directory: {content.figureDir}</p>}
+            </div>
+          )}
         </div>
       );
     }

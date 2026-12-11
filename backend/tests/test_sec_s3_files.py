@@ -2,7 +2,7 @@
 /api/single_image and POST /api/comments (findings Q-05/files-03, files-01,
 files-02, auth-06, auth-08 comments part, observations O4 and O5).
 
-Hermetic: the allowlist roots are redirected at tmp_path.
+Hermetic: the allowlist roots are the stub pipeline's, moved under tmp_path (pipeline_root).
 """
 
 from __future__ import annotations
@@ -12,24 +12,19 @@ from datetime import datetime
 
 import pytest
 
-from app import utils
 from app.blueprints import files as files_bp
 
 SECRET = "SDT_SECRET_KEY=hunter2"
 
 
 @pytest.fixture()
-def roots(tmp_path, monkeypatch):
+def roots(tmp_path, pipeline_root):
     data_root = tmp_path / "processed"
     night = data_root / "2025-01-01"
     night.mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret.env").write_text(SECRET + "\n")
-    root = str(data_root) + os.sep
-    monkeypatch.setattr(utils, "DATA_ROOTS", [root])
-    monkeypatch.setattr(utils, "MASTERFRAME_ROOTS", [])
-    monkeypatch.setattr(utils, "ALLOWED_READ_ROOTS", [root])
     return {"data_root": data_root, "night": night, "outside": outside}
 
 
@@ -61,13 +56,12 @@ def test_text_refuses_a_file_over_the_cap(client, roots, monkeypatch):
     assert "xxxx" not in resp.get_data(as_text=True)
 
 
-def test_text_still_serves_a_config_and_the_shorthand(client, roots):
+def test_text_still_serves_a_config(client, roots):
     cfg = roots["night"] / "2025-01-01_7DT01.yml"
     cfg.write_text("name: " + "y" * 1000 + "\n")
-    for file_path in (str(cfg), "2025-01-01_7DT01"):
-        resp = client.get("/api/text", query_string={"file_path": file_path})
-        assert resp.status_code == 200, (file_path, resp.data)
-        assert resp.get_json()["content"].startswith("name: yyy")
+    resp = client.get("/api/text", query_string={"file_path": str(cfg)})
+    assert resp.status_code == 200, resp.data
+    assert resp.get_json()["content"].startswith("name: yyy")
 
 
 def test_text_does_not_follow_a_symlink_swapped_in_after_the_check(client, roots, monkeypatch):
@@ -117,34 +111,24 @@ def _figure(directory):
 
 
 @pytest.mark.parametrize("params", [
-    lambda o: {"nightdate": str(o)},
-    lambda o: {"nightdate": "../outside"},
+    lambda o: {"config": str(o / "T00001_m650_2025-01-01.yml")},
+    lambda o: {"config": str(o.parent / "processed" / ".." / "outside" / "T00001_m650_2025-01-01.yml")},
+    lambda o: {"config": "../outside/T00001_m650_2025-01-01.yml"},
     lambda o: {"nightdate": "2025-01-01", "obj": "../..", "filt": "outside"},
-    lambda o: {"nightdate": "2025-01-01", "obj": str(o.parent), "filt": "outside"},
+    lambda o: {"masterframe": "true", "nightdate": "2025-01-01", "unit": str(o)},
 ])
 def test_images_does_not_list_outside_the_data_roots(client, roots, params):
     _figure(roots["outside"])
     resp = client.get("/api/images", query_string=params(roots["outside"]))
     body = resp.get_json()
     assert body["success"] is False
-    assert body["images"] == []
+    assert body.get("images", []) == []
 
 
-def test_images_masterframe_unit_cannot_leave_the_roots(client, roots, monkeypatch):
-    mroot = roots["data_root"].parent / "master_frame"
-    (mroot / "2025-01-01").mkdir(parents=True)
-    monkeypatch.setattr(utils, "MASTERFRAME_ROOTS", [str(mroot)])
-    _figure(roots["outside"])
-    resp = client.get("/api/images", query_string={
-        "masterframe": "true", "nightdate": "2025-01-01", "unit": str(roots["outside"]),
-    })
-    assert resp.get_json()["success"] is False
-
-
-def test_images_still_lists_a_night_under_a_root(client, roots):
+def test_images_still_lists_a_config_under_a_root(client, roots):
     target = roots["night"] / "T00001" / "m650"
     _figure(target)
-    resp = client.get("/api/images", query_string={"nightdate": "2025-01-01", "obj": "T00001", "filt": "m650"})
+    resp = client.get("/api/images", query_string={"config": str(target / "T00001_m650_2025-01-01.yml")})
     body = resp.get_json()
     assert body["success"] is True
     assert body["images"] == [str(target / "figures" / "a.jpg")]
@@ -154,25 +138,24 @@ def test_images_still_lists_a_night_under_a_root(client, roots):
 
 
 def test_single_image_reads_the_private_attribute(client, roots, monkeypatch):
-    """The public processed_images triggers PathHandler's auto-mkdir."""
+    """The public figure_dir triggers PathHandler's auto-mkdir."""
     import pipeline.path
 
-    singles = roots["night"] / "T00001" / "m650" / "singles"
     figures = roots["night"] / "T00001" / "m650" / "figures"
     figures.mkdir(parents=True)
     (figures / "img.jpg").write_bytes(b"\xff\xd8")
 
-    class FakePathHandler:
+    class FakePathHandler(pipeline.path.PathHandler):
         def __init__(self, name, is_pipeline=False):
             pass
 
         @property
-        def processed_images(self):
+        def figure_dir(self):
             raise AssertionError("public attribute read: it would mkdir")
 
         @property
-        def _processed_images(self):
-            return [str(singles / "img.fits")]
+        def _figure_dir(self):
+            return [str(figures)]
 
     monkeypatch.setattr(pipeline.path, "PathHandler", FakePathHandler)
     resp = client.get("/api/single_image", query_string={"image_name": "img"})

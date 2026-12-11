@@ -141,6 +141,22 @@ def app(_test_environment):
 
 
 @pytest.fixture()
+def pipeline_root(tmp_path, monkeypatch):
+    """Move the stub pipeline's deployment values (product roots, logs, ref, queue) under tmp_path.
+
+    The roots are named as pipeline.const.LAYOUT gives them (``processed``, ``too``, ``master_frame``,
+    ``coadd``, ``log``, ``ref``); nothing is created.
+    """
+    if not PIPELINE_IS_STUB:
+        pytest.skip("rooted in the stub pipeline")
+    import pipeline.const as pconst
+
+    for name, sub in pconst.LAYOUT.items():
+        monkeypatch.setattr(pconst, name, str(tmp_path / sub))
+    return tmp_path
+
+
+@pytest.fixture()
 def client(app):
     return app.test_client()
 

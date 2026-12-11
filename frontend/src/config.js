@@ -30,6 +30,7 @@ export const REFRESH_INTERVALS = {
   serviceStatus: 60000,  // /service-status - systemd unit state, rarely changes
   scheduler: 20000,      // /scheduler - queue contents
   pipelineTable: 120000, // /pipeline-status - a night's results change slowly
+  staleStatus: 60000,    // /stale/status - the sweep runs hourly
 };
 
 // QA Parameters Configuration
@@ -66,7 +67,6 @@ const SCIENCE_PARAMS = [
   param('pa_align'),
   param('pa_quad'),
   param('peeing'),
-  param('ptnof'),
   param('rotang'),
   param('rsep_p95'),
   param('rsep_q2'),
@@ -91,19 +91,11 @@ const SCIENCE_PARAMS = [
   param('bin2mad'),
 ];
 
-// Parameters that only exist once frames have been combined: PTNOF counts the
-// frames that went into the stack, which is meaningless for a single exposure.
-const STACKED_ONLY_PARAMS = ['ptnof'];
-
-const SINGLE_FRAME_PARAMS = SCIENCE_PARAMS.filter(
-  (p) => !STACKED_ONLY_PARAMS.includes(p.value)
-);
-
 export const parametersByDataTypeV2 = {
   bias: CLIP_STATS_PARAMS,
   dark: [...CLIP_STATS_PARAMS, param('uniform'), param('nhotpix', 'int')],
   flat: [...CLIP_STATS_PARAMS, param('edgevar'), param('sigmean')],
-  single: SINGLE_FRAME_PARAMS,
+  single: SCIENCE_PARAMS,
   coadd: SCIENCE_PARAMS,
   diff: SCIENCE_PARAMS,
 };

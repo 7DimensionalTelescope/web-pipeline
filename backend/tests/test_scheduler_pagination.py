@@ -125,6 +125,7 @@ def test_row_shape_is_unchanged(client, sched_db):
         "index", "config", "config_type", "input_type", "priority", "status",
         "dependent_idx", "pid", "process_start", "process_end", "dispatch",
         "duration", "state", "threads", "vmrss_kb",
+        "log_file", "debug_log_file", "comments_file", "waits_for",
     }
 
 
@@ -299,6 +300,18 @@ def test_dispatch_filter_selects_hosts(client, sched_db):
 
     both = _get(client, "?dispatch=proton,balmer&limit=0")
     assert both["total"] == TOTAL_ROWS
+
+
+def test_dispatch_filter_proton_keeps_rows_claimed_by_proton(client, sched_db):
+    """The Host box counts a literal 'proton' with the empty rows; the filter must match it too (known-04)."""
+    conn = sqlite3.connect(sched_db)
+    conn.execute("UPDATE scheduler SET dispatch = 'proton' WHERE \"index\" = 0")
+    conn.commit()
+    conn.close()
+
+    body = _get(client, "?dispatch=proton&limit=0")
+    assert body["total"] == body["counts_all_by_dispatch"]["proton"] == TOTAL_ROWS - 1
+    assert _get(client, "?dispatch=balmer,proton&limit=0")["total"] == TOTAL_ROWS
 
 
 @pytest.mark.parametrize("param", ["status", "config_type", "input_type", "dispatch"])

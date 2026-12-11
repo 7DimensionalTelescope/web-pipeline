@@ -21,7 +21,7 @@ def test_pipeline_log_eloop_body_has_no_path(client, tmp_path, monkeypatch):
     link = log / "z_monitor_1"
     link.symlink_to(tmp_path / "s")
     monkeypatch.setattr(system.glob, "glob", lambda _p: [str(link)])
-    monkeypatch.setattr(system, "resolve_existing_path", lambda p: p)
+    monkeypatch.setattr(system, "resolve_existing_path", lambda p, roots=None: p)
     resp = client.get("/api/pipeline-log")
     assert resp.status_code == 500
     assert resp.get_json() == {"error": "Internal error"}

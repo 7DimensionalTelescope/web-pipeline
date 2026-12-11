@@ -10,12 +10,43 @@ import os
 import shutil
 import threading
 import time
-from .const import DATA_DIR, DATA_ROOTS, MASTERFRAME_ROOTS, ALLOWED_READ_ROOTS, MONITORED_DISKS
+from .const import MONITORED_DISKS
 
 from collections import defaultdict
 import datetime
+import glob
 import numpy as np
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
+
+OUTSIDE = "outside the pipeline's directories"
+
+
+class MissingPipelineCall(Exception):
+    """The imported pipeline lacks a PathHandler call; the route answers 503 with this text."""
+
+
+def path_handler(call: Optional[str] = None):
+    """PathHandler, imported when needed; MissingPipelineCall when it has no ``call``."""
+    from pipeline.path import PathHandler
+
+    if call and not hasattr(PathHandler, call):
+        raise MissingPipelineCall(
+            f"The pipeline this site imports has no PathHandler.{call}; it comes with the pipeline "
+            "branch path-from-config, which is not released yet."
+        )
+    return PathHandler
+
+
+def data_roots() -> List[str]:
+    """Product roots of every disk, from PathHandler.product_roots()."""
+    return [root for root in path_handler("product_roots").product_roots() if root]
+
+
+def allowed_read_roots() -> List[str]:
+    """Every directory the API may read files out of: the product roots, the pipeline logs and ref/."""
+    import pipeline.const as pconst
+
+    return data_roots() + [pconst.PIPELINE_LOG_DIR, pconst.REF_DIR]
 
 
 def _norm_root(root: str) -> str:
@@ -23,86 +54,54 @@ def _norm_root(root: str) -> str:
     return os.path.realpath(root) + os.sep
 
 
-def resolve_allowed_path(candidate: str) -> Optional[str]:
-    """Resolve ``candidate`` to a real path inside one of ALLOWED_READ_ROOTS.
+def _under(real: str, roots: List[str]) -> bool:
+    return any(real == r.rstrip(os.sep) or real.startswith(r) for r in map(_norm_root, roots))
 
-    ``candidate`` may be absolute, or relative to any of the data roots. Returns
-    the resolved absolute path, or None when it escapes the allowlist (which is
-    what stops ``../../etc/passwd`` style query parameters).
+
+def resolve_allowed_path(candidate: str, roots: Optional[List[str]] = None) -> Optional[str]:
+    """Real path of an absolute ``candidate`` inside ``roots`` (default allowed_read_roots()), else None.
+
+    A relative path is refused: the caller names the file, the site never guesses where it lives.
     """
-    if not candidate:
+    if not candidate or not os.path.isabs(candidate):
         return None
-
-    roots = [_norm_root(r) for r in ALLOWED_READ_ROOTS]
-
-    if os.path.isabs(candidate):
-        # An absolute path is taken at face value; it either lands inside an
-        # allowed root or it is rejected. Never silently re-anchor it.
-        candidates = [candidate]
-    else:
-        candidates = [
-            os.path.join(root, candidate)
-            for root in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS)
-        ]
-
-    for path in candidates:
-        real = os.path.realpath(path)
-        if any(real == root.rstrip(os.sep) or real.startswith(root) for root in roots):
-            return real
-    return None
+    real = os.path.realpath(candidate)
+    return real if _under(real, allowed_read_roots() if roots is None else roots) else None
 
 
-def resolve_existing_path(candidate: str) -> Optional[str]:
+def resolve_existing_path(candidate: str, roots: Optional[List[str]] = None) -> Optional[str]:
     """Like resolve_allowed_path but also requires the file to exist."""
-    if not candidate:
-        return None
-
-    roots = [_norm_root(r) for r in ALLOWED_READ_ROOTS]
-
-    if os.path.isabs(candidate):
-        # An absolute path is taken at face value; it either lands inside an
-        # allowed root or it is rejected. Never silently re-anchor it.
-        candidates = [candidate]
-    else:
-        candidates = [
-            os.path.join(root, candidate)
-            for root in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS)
-        ]
-
-    for path in candidates:
-        real = os.path.realpath(path)
-        if not os.path.isfile(real):
-            continue
-        if any(real.startswith(root) for root in roots):
-            return real
-    return None
+    resolved = resolve_allowed_path(candidate, roots)
+    return resolved if resolved is not None and os.path.isfile(resolved) else None
 
 
 def resolve_comments_file(candidate: str) -> Optional[str]:
     """Comments file of an existing config: <config>.txt beside <config>.yml under a data root."""
-    resolved = resolve_allowed_path(candidate)
+    resolved = resolve_allowed_path(candidate, data_roots())
     if resolved is None or not resolved.endswith(".txt"):
-        return None
-    data_roots = tuple(_norm_root(r) for r in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS))
-    if not resolved.startswith(data_roots):
         return None
     if not os.path.isfile(resolved[:-len(".txt")] + ".yml"):
         return None
     return resolved
 
 
+def count_comments(candidate: Optional[str]) -> int:
+    """Number of comments GET /api/comments lists for a comments file; 0 when it cannot be read."""
+    try:
+        if not candidate or not os.path.isfile(candidate):
+            return 0
+        resolved = resolve_comments_file(candidate)
+        if resolved is None:
+            return 0
+        with open(resolved, "r") as f:
+            return sum(1 for line in f if len(line.strip().split("|", 2)) == 3)
+    except (OSError, MissingPipelineCall):
+        return 0
+
+
 def in_data_roots(path: str) -> bool:
-    """True under DATA_ROOTS/MASTERFRAME_ROOTS; the log and ref roots hold no figures."""
-    return path.startswith(tuple(_norm_root(r) for r in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS)))
-
-
-def strip_data_root(path: str) -> str:
-    """Drop whichever data root ``path`` sits under, leaving a relative path."""
-    for root in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS):
-        root = root if root.endswith(os.sep) else root + os.sep
-        if path.startswith(root):
-            return path[len(root):]
-    return path
+    """True under the product roots; the log and ref roots hold no figures."""
+    return _under(path, data_roots())
 
 
 _disk_cache: Dict[str, Any] = {"at": 0.0, "value": []}
@@ -142,82 +141,50 @@ def read_monitored_disks(ttl: float = DISK_CACHE_TTL) -> List[Dict[str, Any]]:
     return partitions
 
 
-def get_request_params(request):
-    """Extract parameters from request - replaces param_set from monitor.py"""
-    nightdate = request.args.get("nightdate")
-    
-    masterframe = request.args.get("masterframe")
-    if isinstance(masterframe, str):
-        masterframe = masterframe.lower() == 'true'
-    elif not isinstance(masterframe, bool):
-        masterframe = False
+def get_figure_filters(request):
+    """gain, n_binning, target and dtype of a masterframe sub-button; "undefined" or empty is None."""
+    def arg(name):
+        value = request.args.get(name)
+        return None if value in (None, "", "undefined") else value
 
-    gain = request.args.get("gain")
-    if gain == "undefined" or gain is None:
-        gain = None
-    n_binning = request.args.get("n_binning")
-    if n_binning == "undefined" or n_binning is None:
-        n_binning = None
-    target = request.args.get("target")
-    if target == "undefined" or target == "" or target is None:
-        target = None
-    dtype = request.args.get("dtype")
-    if dtype == "undefined" or dtype == "" or dtype is None:
-        dtype = None
-        
-    if masterframe:
-        unit = request.args.get("unit")
-        return nightdate, unit, None, None, gain, n_binning, masterframe, target, dtype
-    else:
-        obj = request.args.get("obj")
-        if obj == "undefined":
-            obj = None
-        filt = request.args.get("filt")
-        if filt == "undefined":
-            filt = None
-        return nightdate, None, obj, filt, gain, n_binning, masterframe, target, dtype
+    return arg("gain"), arg("n_binning"), arg("target"), arg("dtype")
 
 
-def _glob_figures(images_path):
-    import glob
+def config_figures(config: str) -> Tuple[List[str], Optional[str], Optional[str]]:
+    """(jpgs, reason, figure_dir) of a config yml: PathHandler's figure directory and its sub-directories one level down."""
+    PathHandler = path_handler("product_roots")
+    try:
+        ph = PathHandler(config)
+        figure_dir = ph._figure_dir[0]
+        canonical = ph._resolved_files[0]
+    except ValueError as e:
+        return [], str(e), None
+    if canonical != config or not in_data_roots(os.path.realpath(figure_dir)):
+        return [], OUTSIDE, None
+    if not os.path.isdir(figure_dir):
+        return [], "the figure directory does not exist yet", figure_dir
+    pattern = glob.escape(figure_dir)
+    images = glob.glob(pattern + "/*/*.jpg") + glob.glob(pattern + "/*.jpg")
+    if not images:
+        return [], "the figure directory holds no jpg", figure_dir
+    return images, None, figure_dir
 
-    if not os.path.isdir(images_path):
-        return []
-    return glob.glob(images_path + "/*/*.jpg") + glob.glob(images_path + "/*.jpg")
 
-
-def link_to_images(nightdate=None, obj=None, unit=None, filt=None, masterframe=False, config=None):
-    if config:
-        resolved = resolve_allowed_path(os.path.dirname(config))
-        if resolved is None:
-            return []
-        figures = os.path.join(resolved, "figures")
-        if not in_data_roots(os.path.realpath(figures)):
-            return []
-        return _glob_figures(figures)
-
-    if not nightdate:
-        return []
-
-    # A night can live on either storage server, so try each root in turn.
-    roots = MASTERFRAME_ROOTS if masterframe else DATA_ROOTS
-    data_roots = tuple(_norm_root(r) for r in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS))
-    for root in roots:
-        base_folder = os.path.join(root, nightdate)
-        if masterframe:
-            if unit:
-                base_folder = os.path.join(base_folder, unit)
-        elif obj and filt:
-            base_folder = os.path.join(base_folder, obj, filt)
-
-        # The parts are request values: an absolute or ../ part must not leave the data roots.
-        figures = os.path.join(base_folder, "figures")
-        if not os.path.realpath(figures).startswith(data_roots):
-            continue
-        images = _glob_figures(figures)
-        if images:
-            return images
-    return []
+def image_config(config: Optional[str], name: Optional[str]) -> Optional[str]:
+    """Yml a status row's image button asks with: ``config``, or the existing yml PathHandler places for ``name`` when it refuses ``config``."""
+    if not config or not name:
+        return config
+    try:
+        PathHandler = path_handler("product_roots")
+        try:
+            if PathHandler(config)._resolved_files[0] == config:
+                return config
+        except ValueError:
+            pass
+        named = PathHandler(f"{name}.yml")._resolved_files[0]
+        return named if os.path.isfile(named) else config
+    except (MissingPipelineCall, ValueError, TypeError):
+        return config
 
 
 @dataclass(frozen=True)

@@ -1,7 +1,7 @@
 """Review fixes on the files blueprint: /api/image race and roots (files-01), /api/images config
 branch (O5), comment append through a swapped link, and 500 bodies without exception text (auth-07).
 
-Hermetic: the allowlist roots are redirected at tmp_path. A swap after the check is simulated by
+Hermetic: the allowlist roots are the stub pipeline's, moved under tmp_path (pipeline_root). A swap after the check is simulated by
 wrapping the resolver the route calls.
 """
 
@@ -12,7 +12,6 @@ from zlib import adler32
 
 import pytest
 
-from app import utils
 from app.blueprints import files as files_bp
 
 SECRET = "SDT_SECRET_KEY=hunter2"
@@ -20,20 +19,16 @@ JPEG = b"\xff\xd8\xff\xe0fake-jpeg"
 
 
 @pytest.fixture()
-def roots(tmp_path, monkeypatch):
+def roots(tmp_path, pipeline_root):
     data_root = tmp_path / "processed"
     night = data_root / "2025-01-01"
     night.mkdir(parents=True)
-    log = tmp_path / "varlogpipeline"
+    log = tmp_path / "log"
     log.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret.env").write_text(SECRET + "\n")
     (outside / "private_name.jpg").write_bytes(b"x")
-    root = str(data_root) + os.sep
-    monkeypatch.setattr(utils, "DATA_ROOTS", [root])
-    monkeypatch.setattr(utils, "MASTERFRAME_ROOTS", [])
-    monkeypatch.setattr(utils, "ALLOWED_READ_ROOTS", [root, str(log) + os.sep])
     return {"night": night, "log": log, "outside": outside}
 
 
@@ -106,9 +101,11 @@ def test_image_500_body_has_no_exception_text(client, roots, monkeypatch):
 
 
 def test_images_config_in_a_data_root_does_not_list_through_a_figures_symlink(client, roots):
-    cfg = roots["night"] / "x.yml"
+    target = roots["night"] / "T00001" / "m650"
+    target.mkdir(parents=True)
+    cfg = target / "T00001_m650_2025-01-01.yml"
     cfg.write_text("a: 1\n")
-    (roots["night"] / "figures").symlink_to(roots["outside"])
+    (target / "figures").symlink_to(roots["outside"])
     body = client.get("/api/images", query_string={"config": str(cfg)}).get_data(as_text=True)
     assert "private_name.jpg" not in body
 
@@ -120,13 +117,14 @@ def test_images_config_in_the_log_root_does_not_list_outside(client, roots):
 
 
 def test_images_config_still_lists_its_own_figures(client, roots):
-    cfg = roots["night"] / "x.yml"
+    target = roots["night"] / "T00001" / "m650"
+    (target / "figures").mkdir(parents=True)
+    cfg = target / "T00001_m650_2025-01-01.yml"
     cfg.write_text("a: 1\n")
-    (roots["night"] / "figures").mkdir()
-    (roots["night"] / "figures" / "a.jpg").write_bytes(JPEG)
+    (target / "figures" / "a.jpg").write_bytes(JPEG)
     body = client.get("/api/images", query_string={"config": str(cfg)}).get_json()
     assert body["success"] is True
-    assert body["images"] == [str(roots["night"] / "figures" / "a.jpg")]
+    assert body["images"] == [str(target / "figures" / "a.jpg")]
 
 
 # --- /api/text (auth-07) ------------------------------------------------------------

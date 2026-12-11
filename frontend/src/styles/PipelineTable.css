@@ -556,6 +556,7 @@
   font-style: italic;
   text-align: center;
   margin: var(--space-4) 0;
+  overflow-wrap: anywhere;
 }
 
 /* Add comment */

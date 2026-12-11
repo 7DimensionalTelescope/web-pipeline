@@ -305,7 +305,7 @@ function QA() {
       try {
         const [instLogRes, masterframeConfigRes, scienceConfigRes] = await Promise.all([
           fetch(baseurl + '/inst-log'),
-          fetch(baseurl + '/qa-config?type=masterframe'),
+          fetch(baseurl + '/qa-config?type=preprocess'),
           fetch(baseurl + '/qa-config?type=science')
         ]);
 

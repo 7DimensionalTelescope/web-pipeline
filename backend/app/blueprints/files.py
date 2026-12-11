@@ -14,14 +14,14 @@ from zlib import adler32
 from flask import Blueprint, current_app, jsonify, request, send_file
 
 from ..auth import login_required
-from ..const import DATA_DIR
 from ..utils import (
-    get_request_params,
+    MissingPipelineCall,
+    config_figures,
+    get_figure_filters,
     in_data_roots,
-    link_to_images,
+    path_handler,
     resolve_comments_file,
     resolve_existing_path,
-    strip_data_root,
 )
 
 bp = Blueprint('files', __name__)
@@ -40,31 +40,13 @@ def get_text():
 
     if not file_path:
         return jsonify({'error': 'Missing file_path parameter'}), 400
+    if not os.path.isabs(file_path):
+        return jsonify({'error': 'file_path must be an absolute path'}), 400
 
     try:
         # Only ever read from the configured data/log roots; the raw query
         # parameter used to be handed straight to open().
         resolved = resolve_existing_path(file_path)
-
-        if resolved is None:
-            # Shorthand form: "<obj>_<filt>_<date>" or "<date>_<unit>" naming a
-            # config next to the night's products.
-            vals = file_path.split("_")
-            candidates = []
-            if len(vals) == 3:
-                obj, filt, date = vals
-                candidates = [os.path.join(date, obj, filt, f"{file_path}.yml")]
-            elif len(vals) == 2:
-                date = vals[0]
-                candidates = [os.path.join(date, f"{file_path}.yml")]
-            else:
-                return jsonify({'error': 'Invalid file path'}), 400
-
-            for candidate in candidates:
-                resolved = resolve_existing_path(candidate)
-                if resolved:
-                    break
-
         if resolved is None:
             return jsonify({'error': 'File not found'}), 404
 
@@ -88,6 +70,8 @@ def get_text():
         else:
             return jsonify({'type': 'log', 'content': content})  # Return log as plain text
 
+    except MissingPipelineCall as e:
+        return jsonify({'error': str(e)}), 503
     except Exception:
         current_app.logger.exception("get_text")
         return jsonify({'error': 'Internal error'}), 500
@@ -95,34 +79,31 @@ def get_text():
 
 @bp.route('/api/images')
 def get_images():
-    from ..const import DATA_DIR
-
+    """Figures of one config: ``config`` is its yml path; an empty answer carries the reason."""
     config = request.args.get('config')
+    if not config or not config.endswith('.yml'):
+        return jsonify({"success": False, "error": "config must be the path of a config yml"}), 400
 
-    if config:
-        images_list = link_to_images(config = config)
+    try:
+        images_list, reason, figure_dir = config_figures(config)
+    except MissingPipelineCall as e:
+        return jsonify({"success": False, "error": str(e)}), 503
+    except Exception:
+        current_app.logger.exception("get_images")
+        return jsonify({"success": False, "error": "Internal error"}), 500
 
-    else:
-        nightdate, unit, obj, filt, gain, n_binning, masterframe, target, dtype = get_request_params(request)
-
-
-        images_list = link_to_images(nightdate=nightdate, unit=unit, obj=obj, filt=filt, masterframe=masterframe)
-
-    if len(images_list) == 0:
+    if not images_list:
         return jsonify({
                 "success": False,
                 "images": [],
-                "error": "No images found"
+                "reason": reason,
+                "figure_dir": figure_dir,
         })
-    else:
-        names = []
-        for image in images_list:
-            names.append(os.path.basename(strip_data_root(image)))
-        return jsonify({
-                "success": True,
-                "images": images_list,
-                "names": names
-        })
+    return jsonify({
+            "success": True,
+            "images": images_list,
+            "names": [os.path.basename(image) for image in images_list],
+    })
 
 
 @bp.route('/api/single_image')
@@ -140,14 +121,8 @@ def get_single_image():
     # allowlist, and it had no try/except: an unrecognised image_name raised an
     # unhandled TypeError out of PathHandler and returned a non-JSON 500.
     try:
-        from pipeline.path import PathHandler
-        from pathlib import Path
-
-        path = PathHandler(image_name, is_pipeline=True)
         # The public attribute runs PathHandler's auto-mkdir; the private one does not.
-        image_fullpath = path._processed_images[0]
-        parent_path = Path(image_fullpath).parent.parent
-        figure_path = parent_path / "figures" / f"{image_name}.jpg"
+        figure_path = os.path.join(path_handler()(image_name, is_pipeline=True)._figure_dir[0], f"{image_name}.jpg")
     except Exception as e:
         current_app.logger.warning("single_image: could not resolve %r: %s", image_name, e)
         return jsonify({
@@ -157,7 +132,10 @@ def get_single_image():
 
     # Confine the resolved path to the configured data roots, like every other
     # file endpoint. PathHandler derives it from user input, so it is untrusted.
-    resolved = resolve_existing_path(str(figure_path))
+    try:
+        resolved = resolve_existing_path(figure_path)
+    except MissingPipelineCall as e:
+        return jsonify({"success": False, "error": str(e)}), 503
     if resolved is None:
         return jsonify({
             "success": False,
@@ -169,7 +147,7 @@ def get_single_image():
     if os.path.isfile(raw_path):
         images.append(raw_path)
 
-    names = [os.path.basename(strip_data_root(p)) for p in images]
+    names = [os.path.basename(p) for p in images]
     return jsonify({
         "success": True,
         "images": images,
@@ -184,8 +162,11 @@ def get_image():
     try:
         filename = request.args.get("filename")
         if not filename:
-            nightdate, unit, obj, filt, gain, n_binning, masterframe, target, dtype = get_request_params(request)
-            images_list = link_to_images(nightdate=nightdate, unit=unit, obj=obj, filt=filt, masterframe=masterframe)
+            config = request.args.get("config")
+            if not config or not config.endswith(".yml"):
+                return jsonify({"success": False, "error": "Give filename, or config with the figure filters"}), 400
+            gain, n_binning, target, dtype = get_figure_filters(request)
+            images_list, reason, _ = config_figures(config)
 
             if len(images_list) > 1:
                 # Filter by dtype if provided (e.g., "dark", "bias", "flat")
@@ -215,19 +196,19 @@ def get_image():
                         images_list = base_images
 
             if len(images_list) == 1:
-                filename = strip_data_root(images_list[0])
+                filename = images_list[0]
             elif len(images_list) == 0:
                 return jsonify({
                     "success": False,
-                    "error": "No image found"
+                    "error": "No image found",
+                    "reason": reason,
                 }), 404
             else:
                 return jsonify({
                     "success": False,
                     "error": f"Multiple images found ({len(images_list)}), unable to determine which one to return"
                 }), 400
-        # resolve_existing_path accepts an absolute path or one relative to any
-        # data root, and rejects anything outside the allowlist.
+        # resolve_existing_path accepts an absolute path and rejects anything outside the allowlist.
         image_path = resolve_existing_path(filename)
         if (image_path is None or not in_data_roots(image_path)
                 or os.path.splitext(image_path)[1].lower() not in IMAGE_SUFFIXES):
@@ -250,6 +231,8 @@ def get_image():
         # Rendered figures never change once written.
         response.headers["Cache-Control"] = "private, max-age=86400"
         return response
+    except MissingPipelineCall as e:
+        return jsonify({"success": False, "error": str(e)}), 503
     except Exception:
         current_app.logger.exception("get_image")
         return jsonify({
@@ -280,7 +263,10 @@ def get_comments():
 
     # The path came straight from a query parameter and was passed to
     # makedirs()/open("a") — confine it to the data roots before touching disk.
-    resolved = resolve_comments_file(comments_file)
+    try:
+        resolved = resolve_comments_file(comments_file)
+    except MissingPipelineCall as e:
+        return jsonify({'error': str(e)}), 503
     if resolved is None:
         return jsonify({'error': 'Invalid file path'}), 400
     comments_file = resolved

@@ -60,9 +60,7 @@ def test_validate_password_ignores_a_query_string_password(client, monkeypatch):
 
 
 @pytest.fixture()
-def config_dir(tmp_path, monkeypatch):
-    from app import utils
-
+def config_dir(tmp_path, pipeline_root):
     root = tmp_path / "processed"
     night = root / "2025-01-01" / "T00001" / "m650"
     night.mkdir(parents=True)
@@ -70,9 +68,6 @@ def config_dir(tmp_path, monkeypatch):
     log_root = tmp_path / "log"
     log_root.mkdir()
     (log_root / "a.yml").write_text("")
-    monkeypatch.setattr(utils, "DATA_ROOTS", [str(root) + "/"])
-    monkeypatch.setattr(utils, "MASTERFRAME_ROOTS", [])
-    monkeypatch.setattr(utils, "ALLOWED_READ_ROOTS", [str(root) + "/", str(log_root) + "/"])
     return root, night, log_root
 
 

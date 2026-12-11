@@ -3,7 +3,7 @@ import { useReactTable, getCoreRowModel, flexRender } from "@tanstack/react-tabl
 import axios from "axios";
 import { baseurl, REFRESH_INTERVALS } from '../config';
 import { usePolling } from '../hooks/usePolling';
-import Popup from './Popup';
+import Popup, { imagesPayload } from './Popup';
 import { compareStatus, getStatusColor } from './statusColors';
 import "../styles/PipelineTable.css";
 import "../styles/Queue.css";
@@ -559,20 +559,12 @@ const Queue = () => {
       filePath = row.config || row.config_file || 'Config file not available';
     } else if (dtype === 'log') {
       filePath = row.log_file;
-      if (!filePath && row.config) {
-        // Construct log file path from config path
-        filePath = row.config.replace(/\.yml$/, '.log');
-      }
       if (!filePath) {
         setPopupContent('Log file not available');
         return;
       }
     } else if (dtype === 'debug') {
-      filePath = row.debug_file;
-      if (!filePath && row.config) {
-        // Construct debug file path from config path: .yml -> _debug.log
-        filePath = row.config.replace(/\.yml$/, '_debug.log');
-      }
+      filePath = row.debug_log_file;
       if (!filePath) {
         setPopupContent('Debug file not available');
         return;
@@ -610,21 +602,14 @@ const Queue = () => {
 
   const handleImageClick = useCallback(async (row) => {
     try {
-      const response = await axios.get(baseurl+`/images?config=${encodeURIComponent(row.config)}`);
-      if (!response.data.success) {
-        console.error('Error fetching images:', response.data.error);
-        setPopupContent(response.data.error || 'Error loading images');
-        return;
-      }
-      setPopupContent({
-        type: 'images',
-        rowData: row,
-        content: response.data.images || [],
-        names: response.data.names
-      });
+      const response = await axios.get(baseurl + `/images?config=${encodeURIComponent(row.config)}`);
+      setPopupContent(imagesPayload(row, response.data));
     } catch (err) {
       console.error('Error fetching images:', err);
-      setPopupContent({ type: 'error', content: 'Failed to load images' });
+      const data = err.response?.data;
+      setPopupContent(data?.reason || data?.error
+        ? imagesPayload(row, data)
+        : { type: 'error', content: 'Failed to load images' });
     }
   }, []);
 

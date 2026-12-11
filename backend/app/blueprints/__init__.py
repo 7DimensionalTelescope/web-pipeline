@@ -153,7 +153,7 @@ def add_header(response):
 # Imported after api_bp exists: the children only need Flask and the utils
 # module, so there is no import cycle back through this package.
 from ..auth import auth_bp  # noqa: E402
-from . import files, qa, scheduler, status, system, webapp  # noqa: E402
+from . import files, qa, scheduler, stale, status, system, webapp  # noqa: E402
 
 for _child in (
     webapp.bp,
@@ -162,6 +162,7 @@ for _child in (
     files.bp,
     qa.bp,
     scheduler.bp,
+    stale.bp,
     auth_bp,
 ):
     api_bp.register_blueprint(_child)

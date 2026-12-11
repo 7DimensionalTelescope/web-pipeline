@@ -1,0 +1,414 @@
+/* ===========================================================================
+   Stale
+   ---------------------------------------------------------------------------
+   Stale.js also imports PipelineTable.css (panel, table, message boxes) and
+   Queue.css (summary box, pager). This sheet only adds the tab's own pieces.
+   =========================================================================== */
+
+.stale-section {
+  margin-bottom: var(--space-6);
+}
+
+.stale-title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-strong);
+}
+
+.stale-title-note {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-normal);
+  color: var(--color-text-muted);
+}
+
+.stale-muted {
+  font-size: var(--font-size-md);
+  color: var(--color-text-muted);
+}
+
+/* ---------------------------------------------------------------------------
+   Status line
+   ------------------------------------------------------------------------ */
+
+.stale-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-6);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.stale-status-text {
+  flex: 1 1 480px;
+  margin: 0;
+  font-size: var(--font-size-xl);
+  color: var(--color-text);
+  line-height: var(--line-height-normal);
+}
+
+.stale-zero {
+  margin-bottom: var(--space-3);
+}
+
+.stale-refresh {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+  max-width: 260px;
+  text-align: right;
+}
+
+.stale-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.stale-refresh-btn:disabled {
+  background-color: var(--status-neutral-graphic);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.stale-notice {
+  flex-basis: 100%;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-info-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-info-bg);
+  color: var(--color-info-fg);
+  font-size: var(--font-size-md);
+}
+
+.stale-warning {
+  flex-basis: 100%;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-warn-graphic);
+  border-radius: var(--radius-sm);
+  color: var(--status-warn-text);
+  font-size: var(--font-size-md);
+  overflow-wrap: anywhere;
+}
+
+.stale-badge {
+  display: inline-block;
+  margin-right: var(--space-2);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-inverse);
+  vertical-align: 2px;
+}
+
+.stale-badge-ok { background-color: var(--status-ok-solid); }
+.stale-badge-warn { background-color: var(--status-warn-solid); }
+.stale-badge-failed { background-color: var(--status-error-solid); }
+.stale-badge-running { background-color: var(--color-primary); }
+
+/* ---------------------------------------------------------------------------
+   Masterframe plans
+   ------------------------------------------------------------------------ */
+
+/* The plan clause of the status line opens or closes the unit grid */
+.stale-plan-toggle {
+  margin-left: var(--space-2);
+  min-height: 0;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-primary);
+  font-size: var(--font-size-sm);
+  vertical-align: 2px;
+  cursor: pointer;
+}
+
+.stale-plan-toggle:hover {
+  background-color: var(--color-surface-muted);
+}
+
+/* 16 units: 8 or 4 columns, so no unit sits alone on a row */
+.stale-plan-grid {
+  flex-basis: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 1400px) {
+  .stale-plan-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+
+.stale-plan-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.stale-plan-cell {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-muted);
+}
+
+.stale-plan-cell.is-stale {
+  border-color: var(--status-warn-graphic);
+}
+
+.stale-plan-cell.is-error {
+  border-color: var(--status-error-solid);
+  box-shadow: 0 0 0 1px var(--status-error-solid);
+}
+
+.stale-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-1);
+}
+
+.stale-plan-unit {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-strong);
+}
+
+.stale-plan-message {
+  margin-top: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--status-warn-text);
+  overflow-wrap: anywhere;
+}
+
+.stale-plan-error {
+  color: var(--status-error-text);
+}
+
+/* ---------------------------------------------------------------------------
+   Summary charts
+   ------------------------------------------------------------------------ */
+
+.stale-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: var(--space-1);
+  border-radius: 2px;
+}
+
+.stale-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+  align-items: start;
+  gap: 0 var(--space-4);
+}
+
+.stale-card {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface);
+}
+
+.stale-card-title {
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.stale-chart {
+  position: relative;
+  width: 100%;
+}
+
+.stale-trend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--space-2) var(--space-4);
+}
+
+.stale-trend-title {
+  font-size: var(--font-size-md);
+  color: var(--color-text);
+}
+
+.stale-crosstab {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.stale-crosstab th,
+.stale-crosstab td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border-subtle);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stale-crosstab th:first-child {
+  text-align: left;
+}
+
+.stale-crosstab thead th {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+}
+
+.stale-count-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-primary-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.stale-count-link:hover {
+  background: none;
+  color: var(--color-primary);
+}
+
+/* ---------------------------------------------------------------------------
+   Table
+   ------------------------------------------------------------------------ */
+
+.stale-table-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3) var(--space-6);
+}
+
+.stale-switch {
+  display: inline-flex;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.stale-switch-btn {
+  border-radius: 0;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+
+.stale-switch-btn:hover {
+  background-color: var(--color-row-hover);
+}
+
+.stale-switch-btn.active {
+  background-color: var(--color-primary);
+  color: var(--color-text-inverse);
+}
+
+.stale-names-link {
+  font-size: var(--font-size-md);
+  color: var(--color-primary-text);
+}
+
+.stale-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface-muted);
+}
+
+.stale-filter-pair {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.stale-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--control-height);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  font-size: var(--font-size-md);
+}
+
+.stale-filter-chip button {
+  padding: 0 var(--space-2);
+  background: none;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-lg);
+}
+
+.stale-filter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.stale-filter-label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.stale-filter select,
+.stale-filter input {
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  font: inherit;
+  font-size: var(--font-size-md);
+}
+
+.stale-filter input[type='text'] {
+  width: 130px;
+}
+
+.stale-table td {
+  font-variant-numeric: tabular-nums;
+}
+
+.stale-nowrap {
+  white-space: nowrap;
+}
+
+.stale-mono {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  white-space: nowrap;
+}
+
+.stale-mono.stale-wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.stale-tile-link {
+  color: var(--color-primary-text);
+  text-decoration: none;
+}
+
+.stale-tile-link:hover {
+  text-decoration: underline;
+}
