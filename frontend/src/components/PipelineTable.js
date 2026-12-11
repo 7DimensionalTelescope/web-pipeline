@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback, useDeferredValue } from "react";
 import { useReactTable, getCoreRowModel, getSortedRowModel, flexRender } from "@tanstack/react-table";
-import { format } from "date-fns";
+import { format, isValid } from "date-fns";
 import axios from "axios";
 import { baseurl } from '../config';
 import Popup from './Popup';
@@ -173,6 +173,12 @@ function formatIssues(field, { showFirstCode = false } = {}) {
 
 const formatErrors = (errorsField) => formatIssues(errorsField, { showFirstCode: true });
 const formatWarnings = (warningsField) => formatIssues(warningsField);
+
+/** Comment time for display; a stored value that is not a date is shown as written instead of throwing. */
+export function formatCommentDatetime(value) {
+  const d = new Date(value);
+  return isValid(d) ? format(d, "yyyy-MM-dd HH:mm:ss") : String(value);
+}
 
 /**
  * A key derived from the row's own data, not from its position in the array.
@@ -714,6 +720,7 @@ const PipelineTable = ({ initialDate }) => {
           setCommentLoginRow(row); // no session yet: ask for the password, then retry
         } else {
           console.error("Error adding comment:", err);
+          alert(err.response?.data?.error || "Could not add the comment");
         }
       }
     },
@@ -1153,7 +1160,7 @@ const PipelineTable = ({ initialDate }) => {
                       <div className="comment-header">
                         <span className="comment-author">{comment.author}</span>
                         <span className="comment-datetime">
-                          {format(new Date(comment.datetime), "yyyy-MM-dd HH:mm:ss")}
+                          {formatCommentDatetime(comment.datetime)}
                         </span>
                       </div>
                       <p className="comment-text">{comment.text}</p>

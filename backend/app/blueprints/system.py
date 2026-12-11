@@ -9,7 +9,7 @@ import time
 from flask import Blueprint, current_app, jsonify, request
 
 from .. import metrics_history
-from ..utils import read_monitored_disks
+from ..utils import read_monitored_disks, resolve_existing_path
 
 bp = Blueprint('system', __name__)
 
@@ -78,9 +78,9 @@ def get_status_history():
     now = time.time()
     try:
         payload = metrics_history.history(now - hours * 3600, now, points=points)
-    except Exception as e:
+    except Exception:
         current_app.logger.exception("get_status_history")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal error'}), 500
 
     payload['hours'] = hours
     return jsonify(payload)
@@ -102,9 +102,9 @@ def get_filter_definitions():
                 "narrow_and_wide": narrow,
             }
         )
-    except Exception as e:
+    except Exception:
         current_app.logger.exception("get_filter_definitions")
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Internal error"}), 500
 
 
 _service_status_cache = {"at": 0.0, "value": None}
@@ -133,6 +133,7 @@ def _probe_service_status():
         out = subprocess.check_output(
             ["systemctl", "is-active", 'pipeline-trigger.service'],
             text=True,
+            timeout=5,
         ).strip()
         return out
     except subprocess.CalledProcessError as e:
@@ -149,25 +150,39 @@ def _probe_service_status():
         return f"error: {str(e)}"
 
 
+LOG_TAIL_BYTES = 1024 * 1024
+
+
+def _read_tail(file):
+    """Last LOG_TAIL_BYTES of a binary file, from the first whole line."""
+    size = os.fstat(file.fileno()).st_size
+    if size > LOG_TAIL_BYTES:
+        file.seek(size - LOG_TAIL_BYTES)
+        file.readline()
+    return file.read().decode('utf-8', errors='replace')
+
+
 @bp.route('/api/service-log')
 def get_service_log():
     log_file = '/var/log/pipeline-trigger.log'
     try:
-        with open(log_file, 'r') as file:
-            lines = file.readlines()
+        with open(log_file, 'rb') as file:
+            lines = _read_tail(file).splitlines(keepends=True)
             # Get only the last 1000 lines
             content = ''.join(lines[-1000:]) if len(lines) > 1000 else ''.join(lines)
 
         return jsonify({'type': 'log', 'content': content})  # Return log as plain text
 
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        current_app.logger.exception("get_service_log")
+        return jsonify({'error': 'Internal error'}), 500
 
 
 @bp.route('/api/pipeline-log')
 def get_pipeline_log():
     glob_pattern = '/var/log/pipeline/*_monitor_*'
-    log_files = glob.glob(glob_pattern)
+    # The directory is world-writable: drop links that leave the allowed roots.
+    log_files = [p for p in (resolve_existing_path(f) for f in glob.glob(glob_pattern)) if p]
 
     if not log_files:
         return jsonify({'log_data': []})
@@ -182,13 +197,15 @@ def get_pipeline_log():
     latest_file = max(base_logs, key=os.path.getmtime)
 
     try:
-        with open(latest_file, 'r') as file:
-            content = file.read()
+        # O_NOFOLLOW: a symlink swapped in after the check above is refused, not followed.
+        with os.fdopen(os.open(latest_file, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as file:
+            content = _read_tail(file)
 
         return jsonify({'type': 'log', 'content': content})  # Return log as plain text
 
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        current_app.logger.exception("get_pipeline_log")
+        return jsonify({'error': 'Internal error'}), 500
 
 
 @bp.route('/api/inst-log', methods=['GET'])
@@ -267,5 +284,6 @@ def get_instrum_event():
             'events': all_events
         })
 
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        current_app.logger.exception("get_instrum_event")
+        return jsonify({'error': 'Internal error'}), 500

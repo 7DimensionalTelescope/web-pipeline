@@ -61,7 +61,7 @@ def test_plot_v1_passes_a_hashable_scalar_param(client, patch_v1_handler):
 
     patch_v1_handler(RecordingV1)
 
-    resp = client.get("/api/plot?version=v1&param=seeing&type=science")
+    resp = client.get("/api/plot?version=v1&param=seeing&type=science&dateMin=2025-01-01&dateMax=2025-01-05")
     assert resp.status_code == 200
     assert isinstance(seen["param"], str), (
         f"v1 handler received {type(seen['param']).__name__}; it must be a "
@@ -81,7 +81,7 @@ def test_plot_v1_with_multiple_params_still_sends_one_column(client, patch_v1_ha
 
     patch_v1_handler(RecordingV1)
 
-    resp = client.get("/api/plot?version=v1&param=seeing,zp")
+    resp = client.get("/api/plot?version=v1&param=seeing,zp&dateMin=2025-01-01&dateMax=2025-01-05")
     assert resp.status_code == 200
     assert seen["param"] == "seeing"
 
@@ -103,7 +103,7 @@ def test_plot_v1_forwards_the_date_range(client, patch_v1_handler):
 
 def test_plot_v2_receives_the_full_param_list(client, fake_db):
     """The v2 handler takes a list of columns; that split must be preserved."""
-    resp = client.get("/api/plot?param=seeing,zp_auto&type=science")
+    resp = client.get("/api/plot?param=seeing,zp_auto&type=science&dateMin=2025-01-01&dateMax=2025-01-05")
     assert resp.status_code == 200
     kind, param, kwargs = fake_db.calls[0]
     assert kind == "get_image_qa"
@@ -114,7 +114,7 @@ def test_plot_v2_receives_the_full_param_list(client, fake_db):
 def test_plot_returns_an_empty_list_never_null_when_there_is_no_data(client, fake_db):
     """A night with no QA rows is a valid answer. Returning null (or 404) made
     the client keep rendering the previously loaded date."""
-    resp = client.get("/api/plot?param=seeing")
+    resp = client.get("/api/plot?param=seeing&dateMin=2025-01-01&dateMax=2025-01-05")
     assert resp.status_code == 200
     assert resp.get_json() == []
 
@@ -149,25 +149,12 @@ def test_plot_groups_into_box_stats_for_wide_date_ranges(client, monkeypatch):
     assert calls == [("seeing", "single", "2025-01-01", "2025-03-01")]
 
 
-def test_plot_still_groups_in_python_for_non_aggregatable_params(client, patch_get_db):
+def test_plot_refuses_non_aggregatable_params_over_wide_ranges(client, fake_db):
     """A parameter that is not a numeric image_qa column cannot be aggregated in
-    SQL, so it must fall back to the Python grouping rather than dumping every
-    raw row over a multi-month range."""
-    rows = [
-        {"nightdate": "2025-01-01", "unit": "7DT01", "filter": "m650", "backval": v}
-        for v in (1.0, 2.0, 3.0, 4.0, 5.0)
-    ]
-
-    class DB:
-        def get_image_qa(self, param=None, **kwargs):
-            return rows
-
-    patch_get_db(DB())
-
+    SQL; over a multi-month range it is refused rather than fetching every raw row."""
     resp = client.get("/api/plot?param=backval&dateMin=2025-01-01&dateMax=2025-03-01")
-    assert resp.status_code == 200
-    (payload,) = resp.get_json()
-    assert (payload["min"], payload["median"], payload["max"]) == (1.0, 3.0, 5.0)
+    assert resp.status_code == 400
+    assert fake_db.calls == []
 
 
 def test_plot_dark_grouping_passes_the_image_type_through(client, monkeypatch):
@@ -403,6 +390,7 @@ def test_successful_image_response_is_cacheable(client, tmp_path, monkeypatch):
     figure = tmp_path / "figure.jpg"
     figure.write_bytes(b"\xff\xd8\xff\xe0 not really a jpeg")
     monkeypatch.setattr(files_bp, "resolve_existing_path", lambda _c: str(figure))
+    monkeypatch.setattr(files_bp, "in_data_roots", lambda _p: True)
 
     resp = client.get("/api/image", query_string={"filename": "figure.jpg"})
     assert resp.status_code == 200

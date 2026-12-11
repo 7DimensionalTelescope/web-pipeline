@@ -30,14 +30,14 @@ def test_masterframe_status_returns_a_list_from_the_real_database(client):
 
 def test_plot_v1_against_the_real_database(client):
     """End-to-end version of the "unhashable type: list" regression."""
-    resp = client.get("/api/plot?version=v1&param=seeing&type=science")
+    resp = client.get("/api/plot?version=v1&param=seeing&type=science&dateMin=2025-01-01&dateMax=2025-01-05")
     assert resp.status_code == 200
     body = resp.get_json()
     assert isinstance(body, list), body
 
 
 def test_plot_v2_against_the_real_database(client):
-    resp = client.get("/api/plot?param=seeing&type=science")
+    resp = client.get("/api/plot?param=seeing&type=science&dateMin=2025-01-01&dateMax=2025-01-05")
     assert resp.status_code == 200
     assert isinstance(resp.get_json(), list)
 

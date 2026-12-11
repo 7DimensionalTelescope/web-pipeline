@@ -99,11 +99,14 @@ def test_clearing_the_cache_forces_a_refetch(client, stub_db):
     assert stub_db.calls == 2
 
 
-def test_settled_ranges_are_cached_longer_than_live_ones(client, stub_db):
+def test_settled_ranges_are_cached_longer_than_live_ones(client, stub_db, monkeypatch):
     """A range that already ended cannot change; one ending today still can."""
     from datetime import date, timedelta
 
     from app.blueprints.qa import PLOT_CACHE_TTL_LIVE, PLOT_CACHE_TTL_SETTLED
+
+    # Both ranges exceed GROUP_LIMIT, so they take the SQL-aggregated path rather than get_db().
+    monkeypatch.setattr("app.blueprints.common.get_image_qa_grouped", lambda *a, **k: list(ROWS))
 
     today = date.today().isoformat()
     long_ago = (date.today() - timedelta(days=400)).isoformat()
@@ -166,7 +169,7 @@ def test_dates_stay_rfc_2822_not_iso(client, patch_get_db):
 
     patch_get_db(DB())
 
-    (row,) = client.get("/api/plot?param=seeing").get_json()
+    (row,) = client.get("/api/plot?param=seeing&dateMin=2025-12-24&dateMax=2025-12-25").get_json()
     assert row["date_obs"] == "Thu, 25 Dec 2025 03:46:26 GMT"
     assert row["nightdate"] == "Wed, 24 Dec 2025 00:00:00 GMT"
 
@@ -206,7 +209,8 @@ def test_plot_keeps_its_own_cache_control_not_the_blanket_no_store(client, stub_
     assert "must-revalidate" in resp.headers["Cache-Control"]
 
 
-def test_other_api_routes_are_still_no_store(client, stub_db):
+def test_other_api_routes_are_still_no_store(client, stub_db, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.blueprints.scheduler.SCHEDULER_DB_PATH", str(tmp_path / "scheduler.db"))
     resp = client.get("/api/scheduler?limit=0")
     assert resp.headers["Cache-Control"] == "no-store"
 

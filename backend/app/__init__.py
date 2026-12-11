@@ -2,7 +2,7 @@ import os
 from datetime import timedelta
 
 from dotenv import load_dotenv
-from flask import Flask
+from flask import Flask, abort, request
 from flask_mail import Mail
 from flask_cors import CORS
 
@@ -34,7 +34,16 @@ def create_app():
         PERMANENT_SESSION_LIFETIME=timedelta(
             hours=float(os.getenv("SDT_SESSION_HOURS", "12"))
         ),
+        # Not "session": ToO on the same host uses that name and Path=/.
+        SESSION_COOKIE_NAME="sdt_pipeline_session",
+        MAX_CONTENT_LENGTH=64 * 1024,
     )
+
+    # Werkzeug 2.2 applies MAX_CONTENT_LENGTH to form parsing only, not to get_json().
+    @app.before_request
+    def _limit_request_body():
+        if (request.content_length or 0) > app.config["MAX_CONTENT_LENGTH"]:
+            abort(413)
 
     mail.init_app(app)
 

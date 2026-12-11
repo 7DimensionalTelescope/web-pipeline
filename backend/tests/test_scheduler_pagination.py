@@ -129,13 +129,13 @@ def test_row_shape_is_unchanged(client, sched_db):
 
 
 def test_duration_is_seconds_between_start_and_end(client, sched_db):
-    body = _get(client, "?status=Completed&limit=all")
+    body = _get(client, "?status=Completed&limit=5000")
     assert body["data"], "fixture should contain Completed rows"
     assert all(row["duration"] == 30.0 for row in body["data"])
 
 
 def test_duration_is_none_when_a_timestamp_is_missing(client, sched_db):
-    body = _get(client, "?status=Ready&limit=all")
+    body = _get(client, "?status=Ready&limit=5000")
     assert all(row["duration"] is None for row in body["data"])
 
 
@@ -187,13 +187,6 @@ def test_offset_past_the_end_is_an_empty_page_not_an_error(client, sched_db):
     assert body["has_more"] is False
 
 
-def test_limit_all_returns_every_row(client, sched_db):
-    body = _get(client, "?limit=all")
-    assert body["count"] == TOTAL_ROWS
-    assert body["limit"] is None
-    assert body["has_more"] is False
-
-
 def test_limit_zero_returns_counts_without_rows(client, sched_db):
     """The Overview tab wants totals only; it should download no rows."""
     body = _get(client, "?limit=0")
@@ -237,7 +230,7 @@ def test_paging_is_done_in_sql_not_in_python(client, sched_db, monkeypatch):
         "?limit=1.5",
         "?limit=-1",
         "?limit=999999999",
-        "?limit=all%20rows",  # only the exact tokens are the escape hatch
+        "?limit=all%20rows",
         "?offset=abc",
         "?offset=-1",
         "?offset=1e9",
@@ -252,12 +245,11 @@ def test_bad_parameters_are_a_400_with_an_error(client, sched_db, query):
     assert body["success"] is False
 
 
-def test_the_maximum_limit_is_enforced_and_names_the_escape_hatch(client, sched_db):
+def test_the_maximum_limit_is_enforced(client, sched_db):
     resp = client.get(f"/api/scheduler?limit={scheduler_bp.MAX_LIMIT + 1}")
     assert resp.status_code == 400
     error = resp.get_json()["error"]
     assert str(scheduler_bp.MAX_LIMIT) in error
-    assert "limit=all" in error
 
 
 def test_the_maximum_limit_itself_is_accepted(client, sched_db):
@@ -297,11 +289,11 @@ def test_counts_by_input_type_and_config_type(client, sched_db):
 
 
 def test_dispatch_filter_selects_hosts(client, sched_db):
-    balmer = _get(client, "?dispatch=balmer&limit=all")
+    balmer = _get(client, "?dispatch=balmer&limit=5000")
     assert balmer["count"] == 1
     assert all(row["dispatch"] == "balmer" for row in balmer["data"])
 
-    local = _get(client, "?dispatch=proton&limit=all")
+    local = _get(client, "?dispatch=proton&limit=5000")
     assert local["count"] == TOTAL_ROWS - 1
     assert all(not row["dispatch"] for row in local["data"])
 
@@ -337,13 +329,13 @@ def test_counts_follow_the_filters(client, sched_db):
 
 
 def test_status_filter_still_selects_rows(client, sched_db):
-    body = _get(client, "?status=Processing&limit=all")
+    body = _get(client, "?status=Processing&limit=5000")
     assert body["count"] == EXPECTED_COUNTS["Processing"]
     assert {row["status"] for row in body["data"]} == {"Processing"}
 
 
 def test_config_type_and_is_ready_filters_still_work(client, sched_db):
-    body = _get(client, "?config_type=science&limit=all")
+    body = _get(client, "?config_type=science&limit=5000")
     assert {row["config_type"] for row in body["data"]} == {"science"}
 
     ready = _get(client, "?is_ready=1&limit=0")
@@ -363,7 +355,7 @@ def test_proc_is_only_read_for_rows_on_the_page(client, sched_db, proc_calls):
 
 
 def test_proc_is_read_for_live_rows_on_the_page(client, sched_db, proc_calls):
-    body = _get(client, "?status=Processing&limit=all")
+    body = _get(client, "?status=Processing&limit=5000")
     assert body["count"] == 2
     # Same pid on both rows -> memoised to a single read.
     assert proc_calls == [4242]
@@ -380,7 +372,7 @@ def test_terminal_rows_never_touch_proc(client, sched_db, proc_calls, monkeypatc
     conn.commit()
     conn.close()
 
-    body = _get(client, "?status=Completed&limit=all")
+    body = _get(client, "?status=Completed&limit=5000")
     assert body["count"] == EXPECTED_COUNTS["Completed"]
     assert proc_calls == []
     for row in body["data"]:
@@ -472,14 +464,14 @@ def test_live_paged_response_is_far_smaller_than_the_full_one(client):
 # ---------------------------------------------------------------------------
 
 
-def test_order_defaults_to_ascending(client):
-    resp = client.get("/api/scheduler", query_string={"limit": 5})
+def test_order_asc_returns_ascending_indices(client, sched_db):
+    resp = client.get("/api/scheduler", query_string={"limit": 5, "order": "asc"})
     rows = resp.get_json()["data"]
     indices = [r["index"] for r in rows]
     assert indices == sorted(indices)
 
 
-def test_order_desc_returns_the_newest_rows_first(client):
+def test_order_desc_returns_the_newest_rows_first(client, sched_db):
     """The queue's active rows sit at the high end of `index`; without this a
     client would have to fetch `total` first just to compute an offset."""
     asc = client.get("/api/scheduler", query_string={"limit": 5}).get_json()
@@ -492,7 +484,7 @@ def test_order_desc_returns_the_newest_rows_first(client):
         assert desc_indices[0] > asc["data"][0]["index"]
 
 
-def test_order_is_case_insensitive(client):
+def test_order_is_case_insensitive(client, sched_db):
     resp = client.get("/api/scheduler", query_string={"limit": 3, "order": "DESC"})
     assert resp.status_code == 200
 
@@ -505,7 +497,7 @@ def test_order_rejects_anything_else(client):
         assert "order" in resp.get_json()["error"]
 
 
-def test_order_desc_composes_with_offset(client):
+def test_order_desc_composes_with_offset(client, sched_db):
     page1 = client.get("/api/scheduler", query_string={"limit": 3, "order": "desc"}).get_json()
     page2 = client.get(
         "/api/scheduler", query_string={"limit": 3, "offset": 3, "order": "desc"}
@@ -528,8 +520,8 @@ def test_active_is_the_default_order(client, sched_db):
     *Completed* jobs, not active ones - so a newest-first page contained none of
     the 21 running jobs. Running work must lead the default page.
     """
-    default = _get(client, "?limit=all")
-    explicit = _get(client, "?limit=all&order=active")
+    default = _get(client, "?limit=5000")
+    explicit = _get(client, "?limit=5000&order=active")
     assert [r["index"] for r in default["data"]] == [r["index"] for r in explicit["data"]]
 
     statuses = [str(r["status"]).lower() for r in default["data"]]
@@ -549,7 +541,7 @@ def test_active_order_survives_a_small_page(client, sched_db):
 
 def test_active_order_breaks_ties_by_index_ascending(client, sched_db):
     """Within a status, longest-queued first - the order the scheduler works."""
-    body = _get(client, "?status=Ready&limit=all&order=active")
+    body = _get(client, "?status=Ready&limit=5000&order=active")
     indices = [r["index"] for r in body["data"]]
     assert indices == sorted(indices)
 
@@ -585,11 +577,11 @@ def test_status_accepts_multiple_values(client, sched_db):
     if len(picked) < 2:
         pytest.skip("fixture has only one status")
 
-    body = _get(client, f"?status={','.join(picked)}&limit=all")
+    body = _get(client, f"?status={','.join(picked)}&limit=5000")
     assert body["total"] == sum(counts[p] for p in picked)
     assert _statuses_in(body) == {p.lower() for p in picked}
 
-    repeated = _get(client, "?" + "&".join(f"status={p}" for p in picked) + "&limit=all")
+    repeated = _get(client, "?" + "&".join(f"status={p}" for p in picked) + "&limit=5000")
     assert repeated["total"] == body["total"]
 
 
@@ -603,7 +595,7 @@ def test_status_filter_is_case_insensitive(client, sched_db):
 def test_search_matches_the_config_path(client, sched_db):
     sample = _get(client, "?limit=1&order=asc")["data"][0]["config"]
     fragment = sample.split("/")[-1][:6]
-    body = _get(client, f"?search={fragment}&limit=all")
+    body = _get(client, f"?search={fragment}&limit=5000")
     assert body["total"] >= 1
     assert all(fragment in r["config"] for r in body["data"])
 
@@ -663,7 +655,7 @@ def test_absent_filter_means_no_constraint(client, sched_db):
 
 @pytest.mark.parametrize("param", ["status", "config_type", "input_type"])
 def test_present_but_empty_filter_matches_nothing(client, sched_db, param):
-    body = _get(client, f"?{param}=&limit=all")
+    body = _get(client, f"?{param}=&limit=5000")
     assert body["total"] == 0
     assert body["data"] == []
 

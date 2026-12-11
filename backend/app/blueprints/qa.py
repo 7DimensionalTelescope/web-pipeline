@@ -11,7 +11,6 @@ from datetime import date, datetime
 from flask import Blueprint, Response, current_app, jsonify, request
 
 from ..database import DatabaseV1Handler, is_groupable_qa_param, is_qa_column
-from ..utils import group_image_qa_with_stats
 from . import common
 from .common import GROUP_LIMIT
 
@@ -155,17 +154,37 @@ def get_plot():
     if not param:
         return jsonify({'error': 'Empty "param" query parameter'}), 400
 
+    # Postgres would also cast forms such as 1900-01-01T00:00, which _should_group does not read as a range.
+    for value in (date_min, date_max):
+        if value is not None:
+            try:
+                datetime.strptime(value, '%Y-%m-%d')
+            except ValueError:
+                return jsonify({'error': 'dateMin/dateMax must be YYYY-MM-DD'}), 400
+
     # The v2 reader joins these names into its SELECT list unquoted; v1 maps
     # them through its own table.
-    if version != 'v1':
+    if version == 'v1':
+        if not (date_min and date_max):
+            return jsonify({'error': 'version=v1 needs both dateMin and dateMax'}), 400
+    else:
+        if len(param) > 4:
+            return jsonify({'error': 'At most 4 values in "param"'}), 400
         unknown = [p for p in param if not is_qa_column(p)]
         if unknown:
-            client_ip = request.headers.get('X-Forwarded-For', request.remote_addr)
-            current_app.logger.warning("Rejected invalid QA param from %s: %r", client_ip, unknown)
+            current_app.logger.warning("Rejected invalid QA param from %s: %r", request.remote_addr, unknown)
             return jsonify({'error': f'Invalid QA parameter(s): {", ".join(unknown)}'}), 400
+        if not (date_min and date_max) and image_type not in ('bias', 'dark', 'flat'):
+            return jsonify({'error': 'dateMin and dateMax are required unless type is bias, dark or flat'}), 400
+        if _should_group(date_min, date_max) and not is_groupable_qa_param(param[0]):
+            return jsonify({'error': f'{param[0]} cannot be plotted over more than {GROUP_LIMIT} days'}), 400
 
     # Serving a hit skips the scan, the grouping and the serialisation.
-    cache_key = (version or 'v2', image_type or '', ','.join(param), date_min or '', date_max or '')
+    if version == 'v1':
+        # v1 reads only param[0] and ignores type, so neither may split the cache.
+        cache_key = ('v1', '', param[0], date_min, date_max)
+    else:
+        cache_key = (version or 'v2', image_type or '', ','.join(param), date_min or '', date_max or '')
     ttl = _cache_ttl_for(date_max)
     cached = _plot_cache_get(cache_key)
     if cached is not None:
@@ -201,12 +220,6 @@ def get_plot():
                 if image_type == "dark":
                     qa_data = [item for item in qa_data if item["exptime"] == 100]
 
-                # Reachable only when the parameter is not aggregatable in SQL;
-                # kept so such a plot still gets grouped rather than dumping
-                # every raw row over a multi-month range.
-                if _should_group(date_min, date_max):
-                    qa_data = group_image_qa_with_stats(qa_data, param[0])
-
         # An empty result is a valid answer ("this date has no data"), not an
         # error. Returning 404 made the client discard the response and keep
         # rendering whatever was previously loaded.
@@ -215,9 +228,9 @@ def get_plot():
         _plot_cache_put(cache_key, etag, body, ttl)
         return _qa_response(body, etag, ttl)
 
-    except Exception as e:
+    except Exception:
         current_app.logger.exception("get_plot")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Internal error'}), 500
 
 
 @bp.route('/api/qa-config', methods=['GET'])
@@ -259,10 +272,13 @@ def get_qa_config():
                 'type': config_type,
                 'data': config_data
             })
-        except IOError as e:
-            return jsonify({'error': f'Failed to read file: {str(e)}'}), 500
-        except json.JSONDecodeError as e:
-            return jsonify({'error': f'Invalid JSON in file: {str(e)}'}), 500
+        except IOError:
+            current_app.logger.exception("get_qa_config")
+            return jsonify({'error': f'Failed to read file {filename}'}), 500
+        except json.JSONDecodeError:
+            current_app.logger.exception("get_qa_config")
+            return jsonify({'error': f'Invalid JSON in file {filename}'}), 500
 
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        current_app.logger.exception("get_qa_config")
+        return jsonify({'error': 'Internal error'}), 500

@@ -31,7 +31,8 @@ if str(BACKEND_DIR) not in sys.path:
 
 # Set WEB_PIPELINE_FORCE_STUB=1 on an observatory host to reproduce what CI
 # sees (no internal `pipeline` package, no database).
-FORCE_STUB = os.getenv("WEB_PIPELINE_FORCE_STUB") == "1"
+# The real package is only imported for RUN_INTEGRATION=1 runs.
+FORCE_STUB = os.getenv("WEB_PIPELINE_FORCE_STUB") == "1" or os.getenv("RUN_INTEGRATION") != "1"
 
 if not FORCE_STUB and REAL_PIPELINE_DIR.is_dir() and str(REAL_PIPELINE_DIR) not in sys.path:
     sys.path.insert(0, str(REAL_PIPELINE_DIR))
@@ -52,6 +53,15 @@ else:
 
         PIPELINE_IS_STUB = True
 
+if PIPELINE_IS_STUB:
+    import tempfile
+
+    import devguard
+
+    # pytest only builds a missing cache dir through a temp dir beside it, outside the allowed roots.
+    (BACKEND_DIR / ".pytest_cache").mkdir(exist_ok=True)
+    devguard.install(tempfile.gettempdir(), BACKEND_DIR / ".pytest_cache")
+
 
 def pytest_configure(config):
     config.addinivalue_line(
@@ -59,6 +69,20 @@ def pytest_configure(config):
         "integration: needs the live PostgreSQL database or the NFS data "
         "mounts; skipped unless RUN_INTEGRATION=1",
     )
+    if PIPELINE_IS_STUB and config.option.basetemp:
+        devguard.install(config.option.basetemp)
+
+
+def pytest_terminal_summary(terminalreporter):
+    if PIPELINE_IS_STUB:
+        terminalreporter.write_line(f"devguard: {len(devguard.blocked)} blocked operation(s)")
+        for entry in devguard.blocked:
+            terminalreporter.write_line(f"devguard:   {entry}")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if PIPELINE_IS_STUB and devguard.blocked:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_report_header(config):

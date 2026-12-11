@@ -5,6 +5,8 @@
 - /api/comments: POST needs a session, and the target is <config>.txt beside <config>.yml.
 """
 
+from datetime import datetime
+
 import pytest
 
 
@@ -27,12 +29,13 @@ def test_plot_rejects_invalid_sql_identifiers(client, fake_db, raw):
     assert fake_db.calls == [], "nothing may reach the database"
 
 
-def test_plot_accepts_valid_identifiers_including_future_columns(client, fake_db):
+def test_plot_accepts_image_qa_columns(client, fake_db):
     for raw in (
         "clipmed,clipstd", "uniform", "sigmean", "seeingsd",
-        "zp_auto", "ul5_5", "bin2mad", "new_qa_metric_v3",
+        "zp_auto", "ul5_5", "bin2mad",
     ):
-        assert client.get("/api/plot", query_string={"param": raw}).status_code == 200, raw
+        query = {"param": raw, "dateMin": "2025-01-01", "dateMax": "2025-01-02"}
+        assert client.get("/api/plot", query_string=query).status_code == 200, raw
 
 
 def test_plot_v1_keeps_its_own_parameter_names(client, patch_v1_handler):
@@ -44,7 +47,7 @@ def test_plot_v1_keeps_its_own_parameter_names(client, patch_v1_handler):
             return []
 
     patch_v1_handler(V1)
-    resp = client.get("/api/plot", query_string={"param": "zp", "version": "v1"})
+    resp = client.get("/api/plot", query_string={"param": "zp", "version": "v1", "dateMin": "2025-01-01", "dateMax": "2025-01-02"})
     assert resp.status_code == 200
     assert seen == ["zp"]
 
@@ -89,9 +92,11 @@ def test_comments_post_appends_beside_the_config(auth_client, config_dir):
     target = night / "T00001_m650_2025-01-01.txt"
     resp = auth_client.post("/api/comments", query_string={"file_path": str(target)}, json=COMMENT)
     assert resp.status_code == 200, resp.data
-    assert target.read_text() == "a|2025-01-01T00:00:00Z|hello\n"
+    author, stamp, text = target.read_text().rstrip("\n").split("|")
+    assert (author, text) == ("a", "hello")
+    datetime.fromisoformat(stamp.replace("Z", "+00:00"))  # stamped by the server
     got = auth_client.get("/api/comments", query_string={"file_path": str(target)}).get_json()
-    assert got == {"comments": [{"author": "a", "datetime": "2025-01-01T00:00:00Z", "text": "hello"}]}
+    assert got == {"comments": [{"author": "a", "datetime": stamp, "text": "hello"}]}
 
 
 def test_comments_get_stays_open(client, config_dir):

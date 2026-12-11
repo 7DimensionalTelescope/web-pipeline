@@ -3,7 +3,7 @@ Database connection module for the web pipeline backend.
 Provides access to the pipeline database using the existing database services.
 """
 
-import re
+import os
 import sys
 from typing import List, Dict, Optional, Any
 from datetime import datetime, timezone
@@ -14,9 +14,13 @@ pipeline_path = "/home/7dt/pipeline"
 if pipeline_path not in sys.path:
     sys.path.insert(0, pipeline_path)
 
+# libpq applies this to every connection: the site only reads, and a query ends before uWSGI's 60 s harakiri.
+os.environ.setdefault("PGOPTIONS", "-c statement_timeout=50000 -c default_transaction_read_only=on")
+
 from pipeline.services.database import (  # type: ignore
     DatabaseHandler,
 )
+from pipeline.services.database.image_qa import ImageQATable  # type: ignore
 
 import threading
 
@@ -73,7 +77,8 @@ QA_NUMERIC_COLUMNS = frozenset({
 })
 
 
-_SQL_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,62}$")
+# The pipeline's own column list for image_qa (stable base.py _get_table_columns reads the same).
+_QA_COLUMNS = frozenset(ImageQATable.__annotations__)
 
 
 def is_groupable_qa_param(param: str) -> bool:
@@ -82,8 +87,8 @@ def is_groupable_qa_param(param: str) -> bool:
 
 
 def is_qa_column(param: str) -> bool:
-    """True when ``param`` is a safe unquoted SQL column identifier."""
-    return bool(_SQL_IDENTIFIER_RE.match(param))
+    """True when ``param`` is a column of image_qa."""
+    return param in _QA_COLUMNS
 
 
 def get_image_qa_grouped(
@@ -228,23 +233,6 @@ class DatabaseV1Handler:
                             date_range_large = days_diff > group_limit
                         except ValueError:
                             pass
-                    
-                    # Skip count query if we're forcing grouping (optimization)
-                    if not force_grouping:
-                        # Check count to decide if we need grouping (for performance)
-                        count_query = f"""
-                            SELECT COUNT(*)
-                            FROM survey_processedscienceframe ps
-                            LEFT JOIN survey_scienceframe sf ON ps.raw_frame_id = sf.id
-                            WHERE {where_clause}
-                            AND ps.{db_column} IS NOT NULL
-                        """
-                        
-                        if count_params:
-                            cur.execute(count_query, tuple(count_params))
-                        else:
-                            cur.execute(count_query)
-                        total_count = cur.fetchone()[0]
                     
                     # Base columns for the response shape
                     base_columns = [

@@ -19,7 +19,7 @@ import threading
 import time
 from datetime import datetime
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from pipeline.services.scheduler import Scheduler
 
@@ -34,12 +34,18 @@ SCHEDULER_DB_PATH = '/var/db/scheduler.db'
 # Pagination contract. See get_scheduler_data.__doc__ for the full story.
 DEFAULT_LIMIT = 500
 MAX_LIMIT = 5000
-UNLIMITED_TOKENS = frozenset({'all', 'none', 'unlimited'})
 
 # A pid recorded against a task that has already finished refers to a process
 # that exited (or, worse, to a pid the kernel has since recycled), so reading
 # /proc for it is both meaningless and a syscall per row.
 TERMINAL_STATUSES = frozenset({'Completed', 'Failed', 'Rejected', 'Stashed'})
+
+# Statuses each queue action may touch (pipeline/services/scheduler.py): rerun on a
+# Processing row starts a second run and on a Pending one skips its parents; stash
+# takes what Scheduler._stash_where takes; remove never drops a running task's row.
+RERUN_STATUSES = ('Ready', 'Completed', 'Failed', 'Rejected', 'Paused', 'Stashed')
+STASH_STATUSES = ('Ready', 'Pending', 'Failed')
+REMOVE_STATUSES = ('Ready', 'Pending', 'Completed', 'Failed', 'Rejected', 'Paused', 'Stashed')
 
 # Explicit column list rather than SELECT *: `kwargs` and `readiness` are read
 # from disk and then thrown away, and `kwargs` averages 90 bytes per row.
@@ -114,26 +120,22 @@ def _parse_order(raw):
 def _parse_limit(raw):
     """Return the SQL LIMIT to use.
 
-    ``None`` means "no limit" (the explicit ``limit=all`` escape hatch);
     ``0`` means "no rows, counts only".
     """
     if raw is None or str(raw).strip() == '':
         return DEFAULT_LIMIT
     text = str(raw).strip()
-    if text.lower() in UNLIMITED_TOKENS:
-        return None
     try:
         value = int(text)
     except (TypeError, ValueError):
         raise _BadRequest(
-            f"'limit' must be an integer or 'all', got {raw!r}"
+            f"'limit' must be an integer, got {raw!r}"
         )
     if value < 0:
         raise _BadRequest(f"'limit' must be >= 0, got {value}")
     if value > MAX_LIMIT:
         raise _BadRequest(
-            f"'limit' must be <= {MAX_LIMIT}, got {value}; "
-            "use limit=all if you really want every row"
+            f"'limit' must be <= {MAX_LIMIT}, got {value}"
         )
     return value
 
@@ -375,6 +377,27 @@ def _unfiltered_counts(cur):
     return value
 
 
+def _connect(mode):
+    """Queue database in sqlite open mode 'ro' or 'rw'; never creates the file."""
+    # Writers wait for the daemon's lock as long as the pipeline's Scheduler does (DB_BUSY_TIMEOUT).
+    return sqlite3.connect(f"file:{SCHEDULER_DB_PATH}?mode={mode}", uri=True, timeout=30 if mode == 'rw' else 5)
+
+
+def _refusal(conn, index, verb):
+    """404 for a missing row, else 409 naming the status that forbids the action."""
+    row = conn.execute('SELECT status FROM scheduler WHERE "index" = ?', (index,)).fetchone()
+    if row is None:
+        return jsonify({'success': False, 'error': f'Task {index} not found'}), 404
+    return jsonify({
+        'success': False,
+        'error': f'Cannot {verb} task {index}: its status is {row[0]}',
+    }), 409
+
+
+def _status_in(statuses):
+    return 'status IN (' + ','.join('?' * len(statuses)) + ')'
+
+
 @bp.route('/api/scheduler', methods=['GET'])
 def get_scheduler_data():
     """Get a page of the scheduler queue from /var/db/scheduler.db.
@@ -388,8 +411,6 @@ def get_scheduler_data():
     - ``is_ready``    0 or 1
     - ``limit``       rows to return. Default 500, maximum 5000.
                       ``limit=0``   -> no rows at all, aggregates only.
-                      ``limit=all`` -> every matching row (the old behaviour;
-                                       ~51 MB on the live database).
     - ``offset``      rows to skip, default 0. Requires nothing else; paging is
                       stable because the ORDER BY is on the unique ``index``
                       primary key.
@@ -401,7 +422,7 @@ def get_scheduler_data():
           "data": [ ...rows... ],      # unchanged per-row shape
           "count": 500,                # rows in *this* response (unchanged)
           "total": 162034,             # rows matching the filters
-          "limit": 500,                # null when limit=all
+          "limit": 500,
           "offset": 0,
           "has_more": true,
           "counts": {"Ready": 109510, ...},        # GROUP BY status
@@ -422,7 +443,7 @@ def get_scheduler_data():
 
     conn = None
     try:
-        conn = sqlite3.connect(SCHEDULER_DB_PATH)
+        conn = _connect('ro')
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
 
@@ -441,16 +462,8 @@ def get_scheduler_data():
                 ' FROM scheduler WHERE 1=1' + where +
                 ' ORDER BY ' + order
             )
-            page_params = list(params)
-            if limit is None:
-                # SQLite needs a LIMIT clause before it accepts an OFFSET;
-                # -1 means unbounded.
-                query += ' LIMIT -1 OFFSET ?'
-                page_params.append(offset)
-            else:
-                query += ' LIMIT ? OFFSET ?'
-                page_params.extend([limit, offset])
-            cur.execute(query, page_params)
+            query += ' LIMIT ? OFFSET ?'
+            cur.execute(query, list(params) + [limit, offset])
             rows = cur.fetchall()
 
         # /proc is only read for the rows actually being returned, and only
@@ -513,10 +526,12 @@ def get_scheduler_data():
             'counts_all_by_dispatch': all_counts['dispatch'],
         })
 
-    except sqlite3.Error as e:
-        return jsonify({'error': f'Database error: {str(e)}'}), 500
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except sqlite3.Error:
+        current_app.logger.exception("get_scheduler_data")
+        return jsonify({'error': 'Database error'}), 500
+    except Exception:
+        current_app.logger.exception("get_scheduler_data")
+        return jsonify({'error': 'Internal error'}), 500
     finally:
         if conn is not None:
             conn.close()
@@ -543,8 +558,21 @@ def rerun_task():
 
     if not index:
         return jsonify({'error': 'Missing "index" query parameter'}), 400
-    scheduler = Scheduler(use_system_queue=True)
-    scheduler.rerun_task(index)
+    # Scheduler.rerun_task's UPDATE with the status guard in the same statement,
+    # so the daemon cannot claim the row between a check and the write.
+    conn = _connect('rw')
+    try:
+        cur = conn.execute(
+            'UPDATE scheduler SET status = ?, readiness = ?, is_ready = ?, pid = 0, '
+            'process_start = ?, process_end = ?, kwargs = ? '
+            'WHERE "index" = ? AND ' + _status_in(RERUN_STATUSES),
+            ('Ready', 100, 1, '', '', "['-overwrite']", index, *RERUN_STATUSES),
+        )
+        if cur.rowcount != 1:
+            return _refusal(conn, index, 'rerun')
+        conn.commit()
+    finally:
+        conn.close()
     return jsonify({'success': True})
 
 
@@ -557,10 +585,26 @@ def stash_task():
     index = request.args.get('index')
     if not index:
         return jsonify({'error': 'Missing "index" query parameter'}), 400
+    conn = _connect('ro')
+    try:
+        row = conn.execute(
+            'SELECT config FROM scheduler WHERE "index" = ? AND ' + _status_in(STASH_STATUSES),
+            (index, *STASH_STATUSES),
+        ).fetchone()
+        if row is None:
+            return _refusal(conn, index, 'stash')
+    finally:
+        conn.close()
     scheduler = Scheduler(use_system_queue=True)
-    val = scheduler.stash_task(index)
+    # stash_tasks re-checks the status in its own UPDATE and records stashed_from.
+    val = scheduler.stash_tasks(configs=[row[0]])
+    if not val:
+        return jsonify({
+            'success': False,
+            'error': f'Cannot stash task {index}: its status changed; reload the queue',
+        }), 409
     print(f"Stashed task {index}")
-    return jsonify({'success': val})
+    return jsonify({'success': True})
 
 
 @bp.route('/api/remove-task', methods=['POST'])
@@ -572,6 +616,15 @@ def remove_task():
     index = request.args.get('index')
     if not index:
         return jsonify({'error': 'Missing "index" query parameter'}), 400
-    scheduler = Scheduler(use_system_queue=True)
-    scheduler.remove_task(index)
+    conn = _connect('rw')
+    try:
+        cur = conn.execute(
+            'DELETE FROM scheduler WHERE "index" = ? AND ' + _status_in(REMOVE_STATUSES),
+            (index, *REMOVE_STATUSES),
+        )
+        if cur.rowcount != 1:
+            return _refusal(conn, index, 'remove')
+        conn.commit()
+    finally:
+        conn.close()
     return jsonify({'success': True})

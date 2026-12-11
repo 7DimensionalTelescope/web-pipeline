@@ -8,6 +8,8 @@ filesystem. Those two calls are what stops ``?file_path=/etc/passwd`` and
 
 import json
 import os
+from datetime import datetime as _dt, timezone
+from zlib import adler32
 
 from flask import Blueprint, current_app, jsonify, request, send_file
 
@@ -15,6 +17,7 @@ from ..auth import login_required
 from ..const import DATA_DIR
 from ..utils import (
     get_request_params,
+    in_data_roots,
     link_to_images,
     resolve_comments_file,
     resolve_existing_path,
@@ -22,6 +25,12 @@ from ..utils import (
 )
 
 bp = Blueprint('files', __name__)
+
+TEXT_SUFFIXES = ('.yml', '.yaml', '.log', '.json', '.txt')
+TEXT_MAX_BYTES = 16 * 1024 * 1024
+IMAGE_SUFFIXES = ('.jpg', '.jpeg', '.png')
+COMMENT_AUTHOR_MAX = 200
+COMMENT_TEXT_MAX = 10000
 
 
 @bp.route('/api/text', methods=['GET'])
@@ -60,9 +69,13 @@ def get_text():
             return jsonify({'error': 'File not found'}), 404
 
         file_path = resolved
+        if os.path.splitext(file_path)[1].lower() not in TEXT_SUFFIXES:
+            return jsonify({'error': 'Unsupported file type'}), 400
 
-        # Read file content
-        with open(file_path, 'r') as file:
+        # Read file content; O_NOFOLLOW: a world-writable root lets a symlink replace the checked file.
+        with os.fdopen(os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW), 'r') as file:
+            if os.fstat(file.fileno()).st_size > TEXT_MAX_BYTES:
+                return jsonify({'error': 'File too large'}), 413
             content = file.read()
 
         # Detect file type and format response accordingly
@@ -75,8 +88,9 @@ def get_text():
         else:
             return jsonify({'type': 'log', 'content': content})  # Return log as plain text
 
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        current_app.logger.exception("get_text")
+        return jsonify({'error': 'Internal error'}), 500
 
 
 @bp.route('/api/images')
@@ -130,7 +144,8 @@ def get_single_image():
         from pathlib import Path
 
         path = PathHandler(image_name, is_pipeline=True)
-        image_fullpath = path.processed_images
+        # The public attribute runs PathHandler's auto-mkdir; the private one does not.
+        image_fullpath = path._processed_images[0]
         parent_path = Path(image_fullpath).parent.parent
         figure_path = parent_path / "figures" / f"{image_name}.jpg"
     except Exception as e:
@@ -214,20 +229,32 @@ def get_image():
         # resolve_existing_path accepts an absolute path or one relative to any
         # data root, and rejects anything outside the allowlist.
         image_path = resolve_existing_path(filename)
-        if image_path is None:
+        if (image_path is None or not in_data_roots(image_path)
+                or os.path.splitext(image_path)[1].lower() not in IMAGE_SUFFIXES):
             return jsonify({
                 "success": False,
                 "error": "Image not found"
             }), 404
 
-        response = send_file(image_path)
+        # O_NOFOLLOW: send_file(path) would follow a symlink swapped in after the check; same ETag as send_file(path).
+        fd = os.open(image_path, os.O_RDONLY | os.O_NOFOLLOW)
+        st = os.fstat(fd)
+        response = send_file(
+            os.fdopen(fd, 'rb'),
+            download_name=os.path.basename(image_path),
+            last_modified=st.st_mtime,
+            etag=f"{st.st_mtime}-{st.st_size}-{adler32(image_path.encode('utf-8')) & 0xFFFFFFFF}",
+        )
+        if response.status_code == 200:
+            response.content_length = st.st_size
         # Rendered figures never change once written.
         response.headers["Cache-Control"] = "private, max-age=86400"
         return response
-    except Exception as e:
+    except Exception:
+        current_app.logger.exception("get_image")
         return jsonify({
             "success": False,
-            "error": str(e)
+            "error": "Internal error"
         }), 500
 
 
@@ -261,10 +288,10 @@ def get_comments():
     if request.method == "POST":
         # Handle adding a new comment
         data = request.json
-        if not data:
+        if not isinstance(data, dict) or not data:
             return jsonify({"error": "No data provided"}), 400
 
-        missing = [k for k in ("author", "datetime", "comment") if not data.get(k)]
+        missing = [k for k in ("author", "comment") if not data.get(k)]
         if missing:
             return jsonify({"error": f"Missing field(s): {', '.join(missing)}"}), 400
 
@@ -274,17 +301,23 @@ def get_comments():
 
         comment = {
             "author": clean(data["author"]),
-            "datetime": clean(data["datetime"]),  # Keep consistent with frontend
+            # Keep consistent with frontend: toISOString() shape, stamped here, never taken from the client.
+            "datetime": _dt.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "text": clean(data["comment"]),
         }
+        if len(comment["author"]) > COMMENT_AUTHOR_MAX or len(comment["text"]) > COMMENT_TEXT_MAX:
+            return jsonify({"error": "Comment too long"}), 400
 
         # Append the comment to the file
         try:
-            with open(comments_file, "a") as f:
+            # O_NOFOLLOW: open(path, "a") would follow a symlink swapped in after the check.
+            fd = os.open(comments_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+            with os.fdopen(fd, "a") as f:
                 f.write(f"{comment['author']}|{comment['datetime']}|{comment['text']}\n")
             return jsonify({"success": True})
-        except Exception as e:
-            return jsonify({"error": f"Failed to write comment: {str(e)}"}), 500
+        except Exception:
+            current_app.logger.exception("add_comment")
+            return jsonify({"error": "Failed to write comment"}), 500
 
     else:  # GET request
         # Retrieve existing comments

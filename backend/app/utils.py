@@ -91,6 +91,11 @@ def resolve_comments_file(candidate: str) -> Optional[str]:
     return resolved
 
 
+def in_data_roots(path: str) -> bool:
+    """True under DATA_ROOTS/MASTERFRAME_ROOTS; the log and ref roots hold no figures."""
+    return path.startswith(tuple(_norm_root(r) for r in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS)))
+
+
 def strip_data_root(path: str) -> str:
     """Drop whichever data root ``path`` sits under, leaving a relative path."""
     for root in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS):
@@ -186,13 +191,17 @@ def link_to_images(nightdate=None, obj=None, unit=None, filt=None, masterframe=F
         resolved = resolve_allowed_path(os.path.dirname(config))
         if resolved is None:
             return []
-        return _glob_figures(os.path.join(resolved, "figures"))
+        figures = os.path.join(resolved, "figures")
+        if not in_data_roots(os.path.realpath(figures)):
+            return []
+        return _glob_figures(figures)
 
     if not nightdate:
         return []
 
     # A night can live on either storage server, so try each root in turn.
     roots = MASTERFRAME_ROOTS if masterframe else DATA_ROOTS
+    data_roots = tuple(_norm_root(r) for r in list(DATA_ROOTS) + list(MASTERFRAME_ROOTS))
     for root in roots:
         base_folder = os.path.join(root, nightdate)
         if masterframe:
@@ -201,7 +210,11 @@ def link_to_images(nightdate=None, obj=None, unit=None, filt=None, masterframe=F
         elif obj and filt:
             base_folder = os.path.join(base_folder, obj, filt)
 
-        images = _glob_figures(os.path.join(base_folder, "figures"))
+        # The parts are request values: an absolute or ../ part must not leave the data roots.
+        figures = os.path.join(base_folder, "figures")
+        if not os.path.realpath(figures).startswith(data_roots):
+            continue
+        images = _glob_figures(figures)
         if images:
             return images
     return []

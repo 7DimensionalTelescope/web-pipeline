@@ -29,8 +29,9 @@ import threading
 import time
 from collections import deque
 from functools import wraps
+from urllib.parse import urlsplit
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, current_app, jsonify, request, session
 
 auth_bp = Blueprint('auth', __name__)
 
@@ -65,14 +66,11 @@ def load_secret_key() -> str:
 
 
 def _client_id() -> str:
-    """Best-effort client identity for throttling.
+    """Client identity for throttling.
 
-    nginx proxies to uWSGI over a unix socket, so ``remote_addr`` is the proxy
-    itself; prefer the first hop in X-Forwarded-For when it is present.
+    nginx passes the real peer as REMOTE_ADDR (uwsgi_params) and nothing sits in
+    front of it; X-Forwarded-For is whatever the client chose to send.
     """
-    forwarded = request.headers.get("X-Forwarded-For", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
     return request.remote_addr or "unknown"
 
 
@@ -125,7 +123,25 @@ _password_throttle = _AttemptThrottle(PASSWORD_ATTEMPT_LIMIT, PASSWORD_ATTEMPT_W
 
 
 def is_authenticated() -> bool:
-    return bool(session.get(SESSION_AUTH_KEY))
+    if not session.get(SESSION_AUTH_KEY):
+        return False
+    # Absolute limit from login: Flask re-signs a permanent session on every response.
+    at = session.get('authenticated_at')
+    return isinstance(at, int) and (
+        0 <= time.time() - at < current_app.permanent_session_lifetime.total_seconds()
+    )
+
+
+def _cross_origin() -> bool:
+    """True when a browser says the request comes from another origin.
+
+    Same-origin script (Wiki.js at /, ToO at /too) is not caught by this.
+    """
+    site = request.headers.get("Sec-Fetch-Site")
+    if site is not None and site not in ("same-origin", "none"):
+        return True
+    origin = request.headers.get("Origin")
+    return origin is not None and urlsplit(origin).netloc != request.host
 
 
 def login_required(view):
@@ -138,6 +154,8 @@ def login_required(view):
 
     @wraps(view)
     def wrapped(*args, **kwargs):
+        if request.method not in ("GET", "HEAD", "OPTIONS") and _cross_origin():
+            return jsonify({'success': False, 'error': 'Cross-origin request refused.'}), 403
         if not is_authenticated():
             return jsonify({
                 'success': False,
@@ -163,6 +181,8 @@ def validate_password():
         return response, 429
 
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        data = {}
     # Body only: a query-string password lands in the nginx and uWSGI request logs.
     password = data.get('password')
     valid_password = os.getenv("SDT_ACCESS_PASSWORD")
