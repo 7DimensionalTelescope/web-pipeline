@@ -278,7 +278,7 @@ const Dashboard = () => {
                       <StatusBar
                         label="Disk"
                         value={disk.percent}
-                        unit={`% (${formatTB(disk.used)} / ${formatTB(disk.total)} TB)`}
+                        unit={`% (${formatTB(disk.used)} / ${formatTB(disk.usable ?? disk.total)} TB)`}
                         color="#6F42C1"
                       />
                     </div>

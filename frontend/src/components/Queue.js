@@ -574,14 +574,13 @@ const Queue = () => {
 
     // Fetch file content from backend
     fetch(baseurl + `/text?file_path=${encodeURIComponent(filePath)}`)
-      .then(response => {
-        if (!response.ok) throw new Error('Network response was not ok');
-        return response.json();
-      })
+      .then(response => response.json().catch(() => {
+        throw new Error(`HTTP ${response.status}`);
+      }))
       .then(data => {
         if (data.error) {
           console.error('Error:', data.error);
-          setPopupContent(data.error);
+          setPopupContent(`${data.error}: ${filePath}`);
         } else {
           const content = data.type === 'config' ? JSON.stringify(data.content, null, 2) : data.content;
           setPopupContent(content || 'No content available');

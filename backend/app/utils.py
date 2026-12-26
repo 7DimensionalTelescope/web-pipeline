@@ -132,7 +132,8 @@ def read_monitored_disks(ttl: float = DISK_CACHE_TTL) -> List[Dict[str, Any]]:
             "total": usage.total,
             "used": usage.used,
             "free": usage.free,
-            "percent": round(usage.used / usage.total * 100, 1) if usage.total else 0.0,
+            "usable": usage.used + usage.free,
+            "percent": round(usage.used / (usage.used + usage.free) * 100, 1) if usage.used + usage.free else 0.0,
         })
 
     with _disk_lock:

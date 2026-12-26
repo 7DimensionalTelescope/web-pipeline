@@ -34,11 +34,11 @@ def get_status():
     if monitored:
         disk = status.get('disk') or {}
         by_name = {p.get('name'): p for p in disk.get('partitions', []) if isinstance(p, dict)}
-        # Prefer the monitor's numbers where they exist, add the rest.
+        # One definition for every bar: the numbers measured here win over the monitor's.
         merged = []
         for part in monitored:
             existing = by_name.get(part['name'])
-            merged.append({**part, **(existing or {})})
+            merged.append({**(existing or {}), **part})
         disk['partitions'] = merged
         status['disk'] = disk
 
