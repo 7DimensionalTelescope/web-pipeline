@@ -70,7 +70,7 @@ def test_images_says_the_figure_directory_holds_no_jpg(client, pipeline_root):
     "processed/2024-09-02/x/2024-09-02_7DT02.yml",
 ])
 def test_images_refuses_a_config_not_where_pathhandler_puts_it(client, pipeline_root, config):
-    """PathHandler raises for it (branch path-from-config); its text is the reason."""
+    """PathHandler raises for it; its text is the reason."""
     _jpgs(pipeline_root / "master_frame/2024-09-02/7DT02/figures", "a.jpg")
     assert _images(client, pipeline_root / config) == {
         "success": False, "images": [], "figure_dir": None,
@@ -106,17 +106,6 @@ def test_images_takes_only_a_config_yml(client, pipeline_root, query):
     assert resp.get_json()["success"] is False
 
 
-def test_images_answers_503_naming_the_missing_call(client, pipeline_root, monkeypatch):
-    import pipeline.path
-
-    monkeypatch.delattr(pipeline.path.PathHandler, "product_roots")
-    resp = client.get("/api/images", query_string={
-        "config": str(pipeline_root / "processed/2025-03-24/T00138/m400/T00138_m400_2025-03-24.yml")})
-    assert resp.status_code == 503
-    assert "PathHandler.product_roots" in resp.get_json()["error"]
-    assert "path-from-config" in resp.get_json()["error"]
-
-
 def test_masterframe_sub_button_filters_the_config_figures(client, pipeline_root):
     figures = pipeline_root / "master_frame/2026-04-18/7DT13/figures"
     _jpgs(figures, "bias_7DT13_x.jpg", "dark_7DT13_100s_x.jpg", "flat_7DT13_m400_x.jpg")
@@ -148,9 +137,8 @@ def test_text_refuses_a_bare_stem(client, pipeline_root):
 @pytest.mark.parametrize("path", [
     "too/2026-04-12/T14042/m586/T14042_m586_2026-04-12_ToO.log",
     "coadd/COSMOS_1/white/COSMOS_1_white.log",
-    "log/2026-12-08_monitor_1.log",
 ])
-def test_text_reads_the_too_coadd_and_log_roots(client, pipeline_root, path):
+def test_text_reads_the_too_and_coadd_roots(client, pipeline_root, path):
     (pipeline_root / path).parent.mkdir(parents=True)
     (pipeline_root / path).write_text("line\n")
     resp = client.get("/api/text", query_string={"file_path": str(pipeline_root / path)})
@@ -244,11 +232,20 @@ def _rows(client):
     return {row["index"]: row for row in resp.get_json()["data"]}
 
 
-def test_scheduler_rows_carry_the_companion_files_of_pathhandler(client, queue):
+def test_scheduler_rows_carry_the_companion_files(client, queue, pipeline_root):
+    stem = f"{pipeline_root}/processed/2025-03-23/T00138/white/T00138_white_2025-03-23"
+    conn = sqlite3.connect(queue)
+    conn.execute("UPDATE scheduler SET config = ? WHERE \"index\" = 1089833", (stem + ".yml",))
+    conn.commit()
+    conn.close()
     row = _rows(client)[1089833]
-    stem = f"{NIGHT}/white/T00138_white_2025-03-23"
     assert (row["log_file"], row["debug_log_file"], row["comments_file"]) == (
         stem + ".log", stem + "_debug.log", stem + ".txt")
+
+
+def test_a_config_pathhandler_refuses_has_no_log(client, queue):
+    row = _rows(client)[1089831]
+    assert (row["log_file"], row["debug_log_file"]) == (None, None)
 
 
 def test_a_pending_row_names_the_rows_it_waits_for(client, queue):
@@ -268,16 +265,6 @@ def test_a_malformed_dependent_idx_drops_waits_for_and_keeps_the_page(client, qu
     rows = _rows(client)
     assert len(rows) == 4
     assert rows[1089833]["waits_for"] == []
-
-
-def test_queue_counts_need_no_new_call_and_rows_answer_503(client, queue, monkeypatch):
-    import pipeline.path
-
-    monkeypatch.delattr(pipeline.path.PathHandler, "log_file")
-    assert client.get("/api/scheduler", query_string={"limit": "0"}).status_code == 200
-    resp = client.get("/api/scheduler")
-    assert resp.status_code == 503
-    assert "PathHandler.log_file" in resp.get_json()["error"]
 
 
 def test_the_queue_database_is_pipeline_consts():

@@ -13,7 +13,7 @@ from .. import const
 
 _NIGHT = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 NIGHT_CAP = "2027-01-10"
-GUARD = True  # path-from-config raises for an absolute config path that is not the one it predicts
+GUARD = True  # PathHandler raises for an absolute config path that is not the one it predicts
 
 
 class PathHandler:
@@ -46,24 +46,9 @@ class PathHandler:
         self._output_dir = [output_dir]
         self._figure_dir = [figure_dir]
         self._resolved_files = [os.path.join(output_dir, name)]
+        self._sciproc_output_log = [os.path.join(output_dir, stem + ".log")]
         if GUARD and os.path.isabs(input) and input != self._resolved_files[0]:
             raise ValueError(f"Misplaced config {input}: predicted {self._resolved_files[0]}")
 
     def get_changelog(self, unit=1):
         return os.path.join(self.changelog_dir, f"changelog_unit{unit}.txt")
-
-    @staticmethod
-    def log_file(config_file):
-        return os.path.splitext(config_file)[0] + ".log"
-
-    @staticmethod
-    def debug_log_file(config_file):
-        return os.path.splitext(config_file)[0] + "_debug.log"
-
-    @staticmethod
-    def comments_file(config_file):
-        return os.path.splitext(config_file)[0] + ".txt"
-
-    @staticmethod
-    def product_roots():
-        return [const.PROCESSED_DIR, const.TOO_PROCESSED_DIR, const.MASTER_FRAME_DIR, const.COADD_DIR]

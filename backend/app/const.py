@@ -7,6 +7,17 @@ MONITORED_DISKS = [
     {"name": "Balmer data1", "path": "/balmer/data1"},
 ]
 
+# Directories the site may read files from.
+DATA_ROOTS = [
+    "/lyman/data2/processed",
+    "/balmer/data1/processed",
+    "/lyman/data2/too",
+    "/balmer/data1/too",
+    "/lyman/data2/master_frame",
+    "/balmer/data1/master_frame",
+    "/balmer/data1/coadd",
+]
+
 PROCEDURE = ['astrometry', 'single_photometry', 'combine', 'combined_photometry', 'subtraction']
 FILTERS = [
     "m400", "m425", "m450", "m475", "m500", "m525", "m550", "m575", "m600", "m625",

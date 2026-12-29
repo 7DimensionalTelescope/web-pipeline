@@ -137,19 +137,6 @@ def test_an_unreadable_comments_file_counts_zero_and_keeps_the_night(client, pat
     assert resp.get_json()[0]["comments"] == 0
 
 
-def test_comment_counts_need_no_new_pipeline_call(client, patch_get_db, pipeline_root, monkeypatch):
-    """Against the stable pipeline (no product_roots) the night is listed and the counts are 0."""
-    import pipeline.path
-
-    comments = _commented_config(pipeline_root, "T00138_m400_2025-03-24", "a|t|one\n")
-    monkeypatch.delattr(pipeline.path.PathHandler, "product_roots")
-    patch_get_db(_ProcessStatusDB([_CommentedRow("T00138_m400_2025-03-24", "science", str(comments))]))
-
-    resp = client.get("/api/pipeline-status?date=2025-03-24")
-    assert resp.status_code == 200
-    assert resp.get_json()[0]["comments"] == 0
-
-
 # The image button of a status row asks with the yml PathHandler places: 437 rows hold config_file twice ("A A")
 
 class _NamedRow(_Row):
@@ -202,18 +189,6 @@ def test_a_misplaced_config_keeps_its_path_when_no_yml_has_its_name(client, patc
     assert row["image_config"] == config
     assert client.get("/api/images", query_string={"config": config}).get_json()["reason"] == (
         f"Misplaced config {config}: predicted {pipeline_root}/processed/2024-09-02/2024-09-02_7DT02.yml")
-
-
-def test_image_config_needs_no_new_pipeline_call(client, patch_get_db, pipeline_root, monkeypatch):
-    import pipeline.path
-
-    config = _yml(pipeline_root, "processed/2024-08-10/LDS749B/m775/LDS749B_m775_2024-08-10.yml")
-    monkeypatch.delattr(pipeline.path.PathHandler, "product_roots")
-    patch_get_db(_ProcessStatusDB(_NamedRow("LDS749B_m775_2024-08-10", "science", f"{config} {config}")))
-
-    resp = client.get("/api/pipeline-status?date=2024-08-10")
-    assert resp.status_code == 200
-    assert resp.get_json()[0]["image_config"] == f"{config} {config}"
 
 
 # masterframe-status on a night with one preprocess row (the reader returns a bare row)

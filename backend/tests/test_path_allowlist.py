@@ -1,11 +1,10 @@
 """Security-critical: app.utils path allowlist.
 
 ``file_path``/``filename``/``config`` query parameters reach open(), send_file()
-and makedirs() by way of these helpers. Anything that escapes utils.allowed_read_roots()
+and makedirs() by way of these helpers. Anything that escapes const.DATA_ROOTS
 is an arbitrary-file-read (or, for /api/comments, an arbitrary-file-append).
 
-These tests are hermetic: the allowlist roots come from the stub pipeline
-(PathHandler.product_roots, pipeline.const), moved under tmp_path by the
+These tests are hermetic: DATA_ROOTS is moved under tmp_path by the
 ``pipeline_root`` fixture, so nothing depends on the /lyman or /balmer NFS
 mounts being present.
 """
@@ -68,17 +67,15 @@ def test_absolute_path_under_a_data_root_is_accepted(root, pipeline_root):
     assert resolved == os.path.realpath(candidate)
 
 
-@pytest.mark.parametrize("root", ROOT_NAMES + ["log", "ref"])
+@pytest.mark.parametrize("root", ROOT_NAMES)
 def test_every_allowed_root_admits_a_child(root, pipeline_root):
     resolved = utils.resolve_allowed_path(os.path.join(pipeline_root, root, "some_file.log"))
     assert resolved is not None
 
 
-def test_allowed_roots_are_the_product_roots_plus_logs_and_ref(pipeline_root):
-    import pipeline.const as pconst
-
-    assert utils.allowed_read_roots() == [str(pipeline_root / r) for r in ROOT_NAMES] + [
-        pconst.PIPELINE_LOG_DIR, pconst.REF_DIR]
+@pytest.mark.parametrize("root", ["log", "ref"])
+def test_a_directory_outside_the_roots_is_refused(root, pipeline_root):
+    assert utils.resolve_allowed_path(os.path.join(pipeline_root, root, "some_file.log")) is None
 
 
 @pytest.mark.parametrize("relative", [
@@ -150,16 +147,3 @@ def test_missing_file_is_rejected_by_resolve_existing_path(sandbox):
 
 def test_directory_is_rejected_by_resolve_existing_path(sandbox):
     assert utils.resolve_existing_path(str(sandbox["data_root"])) is None
-
-
-# --------------------------------------------------------------------------
-# a pipeline without the new PathHandler calls
-# --------------------------------------------------------------------------
-
-
-def test_a_missing_pathhandler_call_names_itself_and_the_branch(monkeypatch):
-    import pipeline.path
-
-    monkeypatch.delattr(pipeline.path.PathHandler, "product_roots")
-    with pytest.raises(utils.MissingPipelineCall, match="PathHandler.product_roots.*path-from-config"):
-        utils.allowed_read_roots()

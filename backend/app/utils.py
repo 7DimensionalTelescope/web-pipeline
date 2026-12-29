@@ -10,7 +10,7 @@ import os
 import shutil
 import threading
 import time
-from .const import MONITORED_DISKS
+from .const import DATA_ROOTS, MONITORED_DISKS
 
 from collections import defaultdict
 import datetime
@@ -21,32 +21,11 @@ from typing import List, Dict, Any, Optional, Tuple
 OUTSIDE = "outside the pipeline's directories"
 
 
-class MissingPipelineCall(Exception):
-    """The imported pipeline lacks a PathHandler call; the route answers 503 with this text."""
-
-
-def path_handler(call: Optional[str] = None):
-    """PathHandler, imported when needed; MissingPipelineCall when it has no ``call``."""
+def path_handler():
+    """PathHandler, imported when needed."""
     from pipeline.path import PathHandler
 
-    if call and not hasattr(PathHandler, call):
-        raise MissingPipelineCall(
-            f"The pipeline this site imports has no PathHandler.{call}; it comes with the pipeline "
-            "branch path-from-config, which is not released yet."
-        )
     return PathHandler
-
-
-def data_roots() -> List[str]:
-    """Product roots of every disk, from PathHandler.product_roots()."""
-    return [root for root in path_handler("product_roots").product_roots() if root]
-
-
-def allowed_read_roots() -> List[str]:
-    """Every directory the API may read files out of: the product roots, the pipeline logs and ref/."""
-    import pipeline.const as pconst
-
-    return data_roots() + [pconst.PIPELINE_LOG_DIR, pconst.REF_DIR]
 
 
 def _norm_root(root: str) -> str:
@@ -59,14 +38,14 @@ def _under(real: str, roots: List[str]) -> bool:
 
 
 def resolve_allowed_path(candidate: str, roots: Optional[List[str]] = None) -> Optional[str]:
-    """Real path of an absolute ``candidate`` inside ``roots`` (default allowed_read_roots()), else None.
+    """Real path of an absolute ``candidate`` inside ``roots`` (default DATA_ROOTS), else None.
 
     A relative path is refused: the caller names the file, the site never guesses where it lives.
     """
     if not candidate or not os.path.isabs(candidate):
         return None
     real = os.path.realpath(candidate)
-    return real if _under(real, allowed_read_roots() if roots is None else roots) else None
+    return real if _under(real, DATA_ROOTS if roots is None else roots) else None
 
 
 def resolve_existing_path(candidate: str, roots: Optional[List[str]] = None) -> Optional[str]:
@@ -77,7 +56,7 @@ def resolve_existing_path(candidate: str, roots: Optional[List[str]] = None) -> 
 
 def resolve_comments_file(candidate: str) -> Optional[str]:
     """Comments file of an existing config: <config>.txt beside <config>.yml under a data root."""
-    resolved = resolve_allowed_path(candidate, data_roots())
+    resolved = resolve_allowed_path(candidate)
     if resolved is None or not resolved.endswith(".txt"):
         return None
     if not os.path.isfile(resolved[:-len(".txt")] + ".yml"):
@@ -95,13 +74,8 @@ def count_comments(candidate: Optional[str]) -> int:
             return 0
         with open(resolved, "r") as f:
             return sum(1 for line in f if len(line.strip().split("|", 2)) == 3)
-    except (OSError, MissingPipelineCall):
+    except OSError:
         return 0
-
-
-def in_data_roots(path: str) -> bool:
-    """True under the product roots; the log and ref roots hold no figures."""
-    return _under(path, data_roots())
 
 
 _disk_cache: Dict[str, Any] = {"at": 0.0, "value": []}
@@ -151,16 +125,24 @@ def get_figure_filters(request):
     return arg("gain"), arg("n_binning"), arg("target"), arg("dtype")
 
 
+def config_log(config: str) -> Optional[str]:
+    """Log of a config yml, None when PathHandler refuses the config."""
+    try:
+        return path_handler()(config)._sciproc_output_log[0]
+    except ValueError:
+        return None
+
+
 def config_figures(config: str) -> Tuple[List[str], Optional[str], Optional[str]]:
     """(jpgs, reason, figure_dir) of a config yml: PathHandler's figure directory and its sub-directories one level down."""
-    PathHandler = path_handler("product_roots")
+    PathHandler = path_handler()
     try:
         ph = PathHandler(config)
         figure_dir = ph._figure_dir[0]
         canonical = ph._resolved_files[0]
     except ValueError as e:
         return [], str(e), None
-    if canonical != config or not in_data_roots(os.path.realpath(figure_dir)):
+    if canonical != config or resolve_allowed_path(figure_dir) is None:
         return [], OUTSIDE, None
     if not os.path.isdir(figure_dir):
         return [], "the figure directory does not exist yet", figure_dir
@@ -176,7 +158,7 @@ def image_config(config: Optional[str], name: Optional[str]) -> Optional[str]:
     if not config or not name:
         return config
     try:
-        PathHandler = path_handler("product_roots")
+        PathHandler = path_handler()
         try:
             if PathHandler(config)._resolved_files[0] == config:
                 return config
@@ -184,7 +166,7 @@ def image_config(config: Optional[str], name: Optional[str]) -> Optional[str]:
             pass
         named = PathHandler(f"{name}.yml")._resolved_files[0]
         return named if os.path.isfile(named) else config
-    except (MissingPipelineCall, ValueError, TypeError):
+    except (ValueError, TypeError):
         return config
 
 

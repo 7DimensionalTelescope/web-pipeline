@@ -9,7 +9,7 @@ __pycache__/
 ._.DS_Store
 **/.DS_Store
 **/._.DS_Store
-.env
+.env*
 backend/users.json
 backend/users.json.lock
 backend/.users-*

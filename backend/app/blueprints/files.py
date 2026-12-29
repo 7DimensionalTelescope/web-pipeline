@@ -15,10 +15,8 @@ from flask import Blueprint, current_app, jsonify, request, send_file, session
 
 from ..auth import role_required
 from ..utils import (
-    MissingPipelineCall,
     config_figures,
     get_figure_filters,
-    in_data_roots,
     path_handler,
     resolve_comments_file,
     resolve_existing_path,
@@ -70,8 +68,6 @@ def get_text():
         else:
             return jsonify({'type': 'log', 'content': content})  # Return log as plain text
 
-    except MissingPipelineCall as e:
-        return jsonify({'error': str(e)}), 503
     except Exception:
         current_app.logger.exception("get_text")
         return jsonify({'error': 'Internal error'}), 500
@@ -86,8 +82,6 @@ def get_images():
 
     try:
         images_list, reason, figure_dir = config_figures(config)
-    except MissingPipelineCall as e:
-        return jsonify({"success": False, "error": str(e)}), 503
     except Exception:
         current_app.logger.exception("get_images")
         return jsonify({"success": False, "error": "Internal error"}), 500
@@ -132,10 +126,7 @@ def get_single_image():
 
     # Confine the resolved path to the configured data roots, like every other
     # file endpoint. PathHandler derives it from user input, so it is untrusted.
-    try:
-        resolved = resolve_existing_path(figure_path)
-    except MissingPipelineCall as e:
-        return jsonify({"success": False, "error": str(e)}), 503
+    resolved = resolve_existing_path(figure_path)
     if resolved is None:
         return jsonify({
             "success": False,
@@ -210,8 +201,7 @@ def get_image():
                 }), 400
         # resolve_existing_path accepts an absolute path and rejects anything outside the allowlist.
         image_path = resolve_existing_path(filename)
-        if (image_path is None or not in_data_roots(image_path)
-                or os.path.splitext(image_path)[1].lower() not in IMAGE_SUFFIXES):
+        if image_path is None or os.path.splitext(image_path)[1].lower() not in IMAGE_SUFFIXES:
             return jsonify({
                 "success": False,
                 "error": "Image not found"
@@ -231,8 +221,6 @@ def get_image():
         # Rendered figures never change once written.
         response.headers["Cache-Control"] = "private, max-age=86400"
         return response
-    except MissingPipelineCall as e:
-        return jsonify({"success": False, "error": str(e)}), 503
     except Exception:
         current_app.logger.exception("get_image")
         return jsonify({
@@ -263,10 +251,7 @@ def get_comments():
 
     # The path came straight from a query parameter and was passed to
     # makedirs()/open("a") — confine it to the data roots before touching disk.
-    try:
-        resolved = resolve_comments_file(comments_file)
-    except MissingPipelineCall as e:
-        return jsonify({'error': str(e)}), 503
+    resolved = resolve_comments_file(comments_file)
     if resolved is None:
         return jsonify({'error': 'Invalid file path'}), 400
     comments_file = resolved

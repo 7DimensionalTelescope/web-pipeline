@@ -405,7 +405,6 @@ def test_successful_image_response_is_cacheable(client, tmp_path, monkeypatch):
     figure = tmp_path / "figure.jpg"
     figure.write_bytes(b"\xff\xd8\xff\xe0 not really a jpeg")
     monkeypatch.setattr(files_bp, "resolve_existing_path", lambda _c: str(figure))
-    monkeypatch.setattr(files_bp, "in_data_roots", lambda _p: True)
 
     resp = client.get("/api/image", query_string={"filename": "figure.jpg"})
     assert resp.status_code == 200

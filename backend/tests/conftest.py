@@ -176,6 +176,9 @@ def pipeline_root(tmp_path, monkeypatch):
 
     for name, sub in pconst.LAYOUT.items():
         monkeypatch.setattr(pconst, name, str(tmp_path / sub))
+    from app import utils
+
+    monkeypatch.setattr(utils, "DATA_ROOTS", [str(tmp_path / r) for r in ("processed", "too", "master_frame", "coadd")])
     return tmp_path
 
 

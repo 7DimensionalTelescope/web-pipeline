@@ -26,7 +26,7 @@ from pipeline.const import SCHEDULER_DB_PATH
 from pipeline.services.scheduler import Scheduler
 
 from ..auth import role_required
-from ..utils import MissingPipelineCall, path_handler, read_proc_status
+from ..utils import config_log, read_proc_status
 
 bp = Blueprint('scheduler', __name__)
 
@@ -486,7 +486,6 @@ def get_scheduler_data():
             cur.execute(query, list(params) + [limit, offset])
             rows = cur.fetchall()
 
-        PathHandler = path_handler('log_file') if rows else None
         waits_for = _waits_for(cur, [row['index'] for row in rows if row['status'] == 'Pending'])
 
         # /proc is only read for the rows actually being returned, and only
@@ -495,6 +494,7 @@ def get_scheduler_data():
         proc_cache = {}
         scheduler_data = []
         for row in rows:
+            log_file = config_log(row['config'])
             entry = {
                 'index': row['index'],
                 'config': row['config'],
@@ -512,9 +512,9 @@ def get_scheduler_data():
                 'state': None,
                 'threads': None,
                 'vmrss_kb': None,
-                'log_file': PathHandler.log_file(row['config']),
-                'debug_log_file': PathHandler.debug_log_file(row['config']),
-                'comments_file': PathHandler.comments_file(row['config']),
+                'log_file': log_file,
+                'debug_log_file': log_file and log_file.replace('.log', '_debug.log'),
+                'comments_file': os.path.splitext(row['config'])[0] + '.txt',
                 'waits_for': waits_for.get(row['index'], []),
             }
 
@@ -556,8 +556,6 @@ def get_scheduler_data():
     except sqlite3.Error:
         current_app.logger.exception("get_scheduler_data")
         return jsonify({'error': 'Database error'}), 500
-    except MissingPipelineCall as e:
-        return jsonify({'success': False, 'error': str(e)}), 503
     except Exception:
         current_app.logger.exception("get_scheduler_data")
         return jsonify({'error': 'Internal error'}), 500
